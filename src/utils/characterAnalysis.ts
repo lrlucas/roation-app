@@ -18,6 +18,7 @@ import { WOW_CLASSES } from '../data/wowData';
 import { withRetry, mapInBatches } from './async';
 import {
   normalizeGear,
+  applyItemNames,
   mergeGearSources,
   extractStats,
   averageItemLevel,
@@ -231,4 +232,66 @@ export function analysisCacheId(filters: FilterState): string {
     filters.patch || 'latest',
     filters.region || 'WORLD',
   ].join('_');
+}
+
+// ── Build de un log propio ───────────────────────────────────────────────────
+
+export interface OwnCharacterParams {
+  code: string;
+  fightID: number;
+  /** `sourceID` del jugador dentro del pull (lo da `fetchFightPlayers`). */
+  actorId: number;
+  name: string;
+  /** Duración del pull en ms, para informar junto a la build. */
+  durationMs?: number;
+  /**
+   * Índice id → nombre sacado de un Top 20 ya analizado. El log propio solo da
+   * ids de objeto, así que sin esto las piezas salen sin nombre.
+   */
+  itemNames?: Record<number, string>;
+}
+
+/**
+ * Extrae la build (equipo + estadísticas) de **un** jugador de un pull
+ * cualquiera, con el mismo modelo que el Top 20 para que ambos sean comparables.
+ *
+ * Cuesta una sola consulta: el `CombatantInfo` del pull trae a todos los
+ * jugadores y de ahí se escoge el pedido por `sourceID`.
+ */
+export async function analyzeOwnCharacter(
+  params: OwnCharacterParams,
+): Promise<CharacterBuild> {
+  const info = await withRetry(() =>
+    fetchFightCombatantInfo({ code: params.code, fightID: params.fightID }),
+  );
+
+  const event = info.combatants.find(c => c?.sourceID === params.actorId) ?? null;
+  if (!event) {
+    throw new Error(
+      `El pull no trae CombatantInfo de ${params.name}. Suele pasar si entró con el combate empezado o si el log se subió sin datos avanzados.`,
+    );
+  }
+
+  const gear = params.itemNames
+    ? applyItemNames(normalizeGear(event.gear), params.itemNames)
+    : normalizeGear(event.gear);
+
+  return {
+    // No viene de un ranking: 0 marca «este es el tuyo».
+    rank: 0,
+    name: params.name,
+    server: info.actors.find(a => a.id === params.actorId)?.server ?? '',
+    region: '',
+    guild: null,
+    // El DPS/HPS del pull no se calcula aquí: esta función solo mira equipo y
+    // estadísticas, que es lo que compara el análisis de personaje.
+    amount: 0,
+    durationSec: Math.round((params.durationMs ?? 0) / 1000),
+    reportCode: params.code,
+    fightID: params.fightID,
+    specID: typeof event.specID === 'number' ? event.specID : null,
+    itemLevel: averageItemLevel(gear),
+    gear,
+    stats: extractStats(event),
+  };
 }

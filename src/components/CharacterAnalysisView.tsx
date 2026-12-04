@@ -1,19 +1,32 @@
 /**
  * Vista «Análisis de personaje».
  *
- * Reutiliza el `FiltersPanel` de la app (expansión, raid, jefe, clase, spec,
- * dificultad, región, reino y parche) en lugar de montar otro selector, y deja
- * clase y spec desbloqueadas: el análisis es el mismo para cualquiera.
+ * Dos entradas, ambas reutilizando componentes que ya existían:
+ *  - El `FiltersPanel` de la app para el Top 20 (clase y spec desbloqueadas:
+ *    el análisis es el mismo para cualquiera).
+ *  - El `ReportPicker` (input del log, lista de pulls, lista de personajes)
+ *    para meter tu propio personaje, a través del hook `useReportPicker`.
  *
  * El trabajo de verdad está en `characterAnalysis` (qué se pide) y
  * `characterBuild` (cómo se modela); aquí solo hay estado de pantalla y caché.
  */
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import FiltersPanel from './FiltersPanel';
 import CharacterAnalysisPanel from './CharacterAnalysisPanel';
-import type { FilterState } from '../types/warcraftlogs';
-import { analyzeTopCharacters, analysisCacheId, TOP_N } from '../utils/characterAnalysis';
+import OwnCharacterCard from './OwnCharacterCard';
+import { ReportInputCard, FightsList, FightPlayersList } from './ReportPicker';
+import { useReportPicker } from '../hooks/useReportPicker';
+import type { FilterState, ReportFight } from '../types/warcraftlogs';
+import type { FightPlayer } from '../utils/reportPlayers';
+import {
+  analyzeTopCharacters,
+  analyzeOwnCharacter,
+  analysisCacheId,
+  TOP_N,
+} from '../utils/characterAnalysis';
 import type { CharacterAnalysisResult } from '../utils/characterAnalysis';
+import { buildItemNameIndex } from '../utils/characterBuild';
+import type { CharacterBuild } from '../utils/characterBuild';
 import { readCache, writeCache } from '../utils/firestoreCache';
 
 /** Colección de Firestore con los análisis ya calculados. */
@@ -68,13 +81,36 @@ const PROGRESS_WRAP: React.CSSProperties = {
   marginTop: 14,
 };
 
+const SECTION_TITLE: React.CSSProperties = {
+  color: '#9ca3af',
+  fontSize: 11,
+  fontWeight: 600,
+  letterSpacing: '0.08em',
+  textTransform: 'uppercase',
+  margin: '28px 0 12px',
+};
+
 export default function CharacterAnalysisView() {
+  // ── Top 20 ────────────────────────────────────────────────────────────────
   const [result, setResult] = useState<CharacterAnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // ── Personaje propio ──────────────────────────────────────────────────────
+  const picker = useReportPicker();
+  const [ownBuild, setOwnBuild] = useState<CharacterBuild | null>(null);
+  const [ownMeta, setOwnMeta] = useState<{ className: string; specName: string } | null>(null);
+  const [ownLoading, setOwnLoading] = useState(false);
+  const [ownError, setOwnError] = useState<string | null>(null);
+
+  /** Nombres de objeto que aporta el Top 20; el log suelto solo da ids. */
+  const itemNames = useMemo(
+    () => (result ? buildItemNameIndex(result.builds) : {}),
+    [result],
+  );
 
   async function handleSearch(
     filters: FilterState,
@@ -107,12 +143,7 @@ export default function CharacterAnalysisView() {
 
       setResult(analysis);
 
-      const cacheWarning = await writeCache(
-        CACHE_COLLECTION,
-        docId,
-        analysis,
-        CACHE_TTL_DAYS,
-      );
+      const cacheWarning = await writeCache(CACHE_COLLECTION, docId, analysis, CACHE_TTL_DAYS);
       if (cacheWarning) setWarning(cacheWarning);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -122,9 +153,44 @@ export default function CharacterAnalysisView() {
     }
   }
 
-  const pct = progress && progress.total > 0
-    ? Math.round((progress.done / progress.total) * 100)
+  async function handleSelectFight(fight: ReportFight) {
+    setOwnBuild(null);
+    setOwnError(null);
+    await picker.selectFight(fight);
+  }
+
+  async function handleSelectPlayer(player: FightPlayer) {
+    picker.selectPlayer(player);
+    if (!picker.code || !picker.selectedFight) return;
+
+    setOwnLoading(true);
+    setOwnError(null);
+    setOwnBuild(null);
+
+    try {
+      const build = await analyzeOwnCharacter({
+        code: picker.code,
+        fightID: picker.selectedFight.id,
+        actorId: player.id,
+        name: player.name,
+        durationMs: picker.selectedFight.endTime - picker.selectedFight.startTime,
+        itemNames,
+      });
+      setOwnBuild(build);
+      setOwnMeta({ className: player.className, specName: player.specName });
+    } catch (err) {
+      setOwnError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOwnLoading(false);
+    }
+  }
+
+  const unnamedPieces = ownBuild
+    ? ownBuild.gear.filter(p => p.id > 0 && !p.name).length
     : 0;
+
+  const pct =
+    progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
 
   return (
     <div style={WRAP}>
@@ -142,6 +208,65 @@ export default function CharacterAnalysisView() {
           el equipo, y una por pull para las estadísticas); después sale de caché.
         </p>
       </div>
+
+      {/* ── Tu log ───────────────────────────────────────────────────────── */}
+      <div style={SECTION_TITLE}>Tu personaje (opcional)</div>
+
+      <div style={{ marginBottom: 20 }}>
+        <ReportInputCard
+          value={picker.input}
+          onChange={picker.setInput}
+          onLoad={picker.loadReport}
+          loading={picker.loadingFights}
+          error={picker.error}
+          title="Añadir tu log de WarcraftLogs"
+          description="Pega el link de tu reporte, elige el pull y después tu personaje para ver tu equipo, gemas, encantamientos y estadísticas con el mismo formato que el Top 20."
+        />
+      </div>
+
+      {picker.fights.length > 0 && (
+        <div style={{ marginBottom: 20 }}>
+          <FightsList
+            fights={picker.fights}
+            selectedFightId={picker.selectedFight?.id ?? null}
+            onSelectFight={handleSelectFight}
+            separateWipesByPhase={false}
+            onToggleSeparateWipes={() => {}}
+            getPhaseName={picker.getPhaseName}
+          />
+        </div>
+      )}
+
+      {picker.selectedFight && (
+        <div style={{ marginBottom: 20 }}>
+          <FightPlayersList
+            players={picker.players}
+            loading={picker.loadingPlayers}
+            onSelectPlayer={handleSelectPlayer}
+            selectedPlayerId={picker.selectedPlayer?.id ?? null}
+            title="Personajes del pull"
+            description="Haz clic en tu personaje para analizar su equipo y sus estadísticas."
+          />
+        </div>
+      )}
+
+      {ownLoading && (
+        <div style={{ ...INTRO, color: '#cbd5e1', fontSize: 13.5 }}>
+          Leyendo el equipo y las estadísticas del pull…
+        </div>
+      )}
+      {ownError && <div style={ERROR_BOX}>{ownError}</div>}
+      {ownBuild && ownMeta && (
+        <OwnCharacterCard
+          build={ownBuild}
+          className={ownMeta.className}
+          specName={ownMeta.specName}
+          unnamedPieces={unnamedPieces}
+        />
+      )}
+
+      {/* ── Top 20 ───────────────────────────────────────────────────────── */}
+      <div style={SECTION_TITLE}>Top {TOP_N} mundial</div>
 
       <div style={{ marginBottom: 20 }}>
         <FiltersPanel onSearch={handleSearch} searching={loading} />

@@ -417,3 +417,40 @@ export function summarizeBuilds(builds: CharacterBuild[]): BuildsSummary {
 
   return { sample, itemLevel, stats, slots, gems, setPieces };
 }
+
+// ── Nombres de objeto ─────────────────────────────────────────────────────────
+
+/**
+ * Índice id de objeto → nombre, construido a partir de builds que sí traen
+ * nombre (las del ranking).
+ *
+ * Hace falta porque las dos fuentes de WCL no son simétricas: el ranking trae
+ * `name` en cada pieza, pero el evento `CombatantInfo` —la única fuente cuando
+ * el análisis arranca de un log propio— solo trae el id. `playerDetails`
+ * tampoco ayuda: su `combatantInfo` viene vacío.
+ */
+export function buildItemNameIndex(builds: CharacterBuild[]): Record<number, string> {
+  const index: Record<number, string> = {};
+  for (const build of builds) {
+    for (const piece of build.gear) {
+      // Las gemas no traen nombre en ninguna de las dos fuentes, así que solo
+      // se indexan las piezas de equipo.
+      if (piece.id > 0 && piece.name && !index[piece.id]) index[piece.id] = piece.name;
+    }
+  }
+  return index;
+}
+
+/**
+ * Rellena los nombres que falten usando el índice. Las piezas que nadie del
+ * Top 20 lleva se quedan sin nombre (el UI cae al id, que sigue enlazando a
+ * Wowhead); es una limitación conocida, no un error.
+ */
+export function applyItemNames(
+  gear: GearPiece[],
+  names: Record<number, string>,
+): GearPiece[] {
+  return gear.map(piece =>
+    piece.name || !names[piece.id] ? piece : { ...piece, name: names[piece.id] },
+  );
+}
