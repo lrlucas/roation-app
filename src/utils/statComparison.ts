@@ -22,19 +22,23 @@ import type { CharacterBuild, CharacterStats } from './characterBuild';
 export const SECONDARY_KEYS = ['crit', 'haste', 'mastery', 'versatility'] as const;
 export type SecondaryKey = (typeof SECONDARY_KEYS)[number];
 
-type ComparableKey = SecondaryKey | 'primary' | 'stamina' | 'armor' | 'speed' | 'leech' | 'avoidance';
+type ComparableKey = SecondaryKey | 'primary';
 
+/**
+ * Lo que se compara: la stat principal y las cuatro secundarias.
+ *
+ * Fuera quedan aguante, armadura y las terciarias (velocidad, robo de vida,
+ * evitación): no se eligen —salen de lo que toque el equipo— y como suelen
+ * valer 0 en buena parte del grupo, cualquier diferencia se convertía en
+ * porcentajes enormes que no significaban nada. El Top N las sigue mostrando
+ * en su propia tabla; aquí solo estorbaban.
+ */
 const COMPARABLE: { key: ComparableKey; label: string; secondary: boolean }[] = [
   { key: 'primary', label: 'Stat principal', secondary: false },
   { key: 'crit', label: 'Crítico', secondary: true },
   { key: 'haste', label: 'Celeridad', secondary: true },
   { key: 'mastery', label: 'Maestría', secondary: true },
   { key: 'versatility', label: 'Versatilidad', secondary: true },
-  { key: 'stamina', label: 'Aguante', secondary: false },
-  { key: 'armor', label: 'Armadura', secondary: false },
-  { key: 'speed', label: 'Velocidad', secondary: false },
-  { key: 'leech', label: 'Robo de vida', secondary: false },
-  { key: 'avoidance', label: 'Evitación', secondary: false },
 ];
 
 function statValue(stats: CharacterStats | null, key: ComparableKey): number | null {

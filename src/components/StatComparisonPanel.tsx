@@ -149,8 +149,6 @@ export default function StatComparisonPanel({
   ownName: string;
 }) {
   const { itemLevel, stats, shares, outOfRange, skewedShares } = result;
-  const core = stats.filter(s => s.secondary || s.key === 'primary');
-  const rest = stats.filter(s => !s.secondary && s.key !== 'primary');
 
   const ilvlBelow = itemLevel?.position === 'below';
 
@@ -275,7 +273,7 @@ export default function StatComparisonPanel({
           </tr>
         </thead>
         <tbody>
-          {[...core, ...rest].map(c => (
+          {stats.map(c => (
             <tr key={c.key}>
               <td style={{ ...TD, textAlign: 'left', color: '#e2e8f0' }}>{c.label}</td>
               <td style={{ ...TD, color: positionColor(c), fontWeight: 600 }}>
