@@ -25,8 +25,10 @@ import {
   TOP_N,
 } from '../utils/characterAnalysis';
 import type { CharacterAnalysisResult } from '../utils/characterAnalysis';
-import { buildItemNameIndex } from '../utils/characterBuild';
+import { buildItemNameIndex, applyItemNames } from '../utils/characterBuild';
 import type { CharacterBuild } from '../utils/characterBuild';
+import StatComparisonPanel from './StatComparisonPanel';
+import { compareAgainstTop } from '../utils/statComparison';
 import { readCache, writeCache } from '../utils/firestoreCache';
 
 /** Colección de Firestore con los análisis ya calculados. */
@@ -178,6 +180,35 @@ export default function CharacterAnalysisView() {
     [result],
   );
 
+  /**
+   * Los nombres se aplican aquí y no al analizar el log, porque en el flujo
+   * normal se elige el personaje *antes* de buscar el ranking: si se fijaran en
+   * ese momento, el índice aún estaría vacío y el equipo saldría casi entero
+   * sin nombre. Recalculándolo, los nombres aparecen en cuanto llega el Top 20.
+   */
+  const ownBuildNamed = useMemo(
+    () => (ownBuild ? { ...ownBuild, gear: applyItemNames(ownBuild.gear, itemNames) } : null),
+    [ownBuild, itemNames],
+  );
+
+  /**
+   * La comparación necesita las dos mitades: tu personaje y el Top 20 ya
+   * cargado. Si falta cualquiera de las dos, no se muestra nada.
+   */
+  const comparison = useMemo(
+    () => (ownBuildNamed && result ? compareAgainstTop(ownBuildNamed, result.builds) : null),
+    [ownBuildNamed, result],
+  );
+
+  /**
+   * Comparar contra el ranking de otra spec no dice nada, así que se avisa en
+   * vez de pintar números que invitan a conclusiones falsas.
+   */
+  const specMismatch =
+    ownMeta && result
+      ? ownMeta.className !== result.meta.className || ownMeta.specName !== result.meta.specName
+      : false;
+
   async function handleSearch(
     filters: FilterState,
     encounterName: string,
@@ -259,8 +290,8 @@ export default function CharacterAnalysisView() {
     }
   }
 
-  const unnamedPieces = ownBuild
-    ? ownBuild.gear.filter(p => p.id > 0 && !p.name).length
+  const unnamedPieces = ownBuildNamed
+    ? ownBuildNamed.gear.filter(p => p.id > 0 && !p.name).length
     : 0;
 
   const pct =
@@ -330,9 +361,9 @@ export default function CharacterAnalysisView() {
         </div>
       )}
       {ownError && <div style={ERROR_BOX}>{ownError}</div>}
-      {ownBuild && ownMeta && (
+      {ownBuildNamed && ownMeta && (
         <OwnCharacterCard
-          build={ownBuild}
+          build={ownBuildNamed}
           className={ownMeta.className}
           specName={ownMeta.specName}
           unnamedPieces={unnamedPieces}
@@ -385,6 +416,18 @@ export default function CharacterAnalysisView() {
         <div style={{ ...NOTE, marginBottom: 14 }}>
           Resultado de caché, calculado el {new Date(fromCache).toLocaleString()}.
         </div>
+      )}
+
+      {specMismatch && ownMeta && result && (
+        <div style={WARN_BOX}>
+          Tu personaje es {ownMeta.className} {ownMeta.specName} y el ranking cargado es{' '}
+          {result.meta.className} {result.meta.specName}. No se compara: los rangos de otra spec no
+          sirven de referencia. Cambia la clase y la spec del formulario y vuelve a buscar.
+        </div>
+      )}
+
+      {comparison && ownBuildNamed && !specMismatch && (
+        <StatComparisonPanel result={comparison} ownName={ownBuildNamed.name} />
       )}
 
       {result && <CharacterAnalysisPanel result={result} />}
