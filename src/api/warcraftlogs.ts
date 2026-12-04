@@ -1353,3 +1353,59 @@ export async function fetchFightCombatantInfo(
     combatants: report?.events?.data ?? [],
   };
 }
+
+// ── Objetos del juego (nombre + icono por id) ────────────────────────────────
+
+export interface GameItem {
+  id: number;
+  name: string;
+  icon: string | null;
+}
+
+/** Memoria de proceso: los ids se repiten muchísimo entre análisis. */
+const _itemCache = new Map<number, GameItem | null>();
+
+/** Ids por consulta. Se usan alias de GraphQL, así que van todos en un viaje. */
+const ITEM_CHUNK = 100;
+
+/**
+ * Resuelve nombre e icono de objetos por id, usando `gameData.item` de la
+ * propia API de WCL — no hace falta Wowhead ni la API de Blizzard.
+ *
+ * Existe porque WCL no es simétrica: el `gear` del ranking trae `name`, pero
+ * las **gemas** solo traen `id` en las dos fuentes, así que sin esto se quedan
+ * en un número. Se piden en lote con alias (`i240890: item(id: 240890)`); un id
+ * desconocido vuelve como `null` sin tumbar el resto de la consulta.
+ *
+ * Los resultados se memorizan en el proceso: pedir las mismas gemas otra vez
+ * no cuesta nada.
+ */
+export async function fetchItems(ids: number[]): Promise<Record<number, GameItem>> {
+  const wanted = [...new Set(ids)].filter(id => Number.isFinite(id) && id > 0);
+  const missing = wanted.filter(id => !_itemCache.has(id));
+
+  for (let i = 0; i < missing.length; i += ITEM_CHUNK) {
+    const chunk = missing.slice(i, i + ITEM_CHUNK);
+    const query = `{ gameData { ${chunk
+      .map(id => `i${id}: item(id: ${id}) { id name icon }`)
+      .join(' ')} } }`;
+
+    try {
+      const data = await gql<{ gameData: Record<string, GameItem | null> }>(query);
+      const game = data?.gameData ?? {};
+      for (const id of chunk) {
+        _itemCache.set(id, game[`i${id}`] ?? null);
+      }
+    } catch {
+      // Un fallo aquí solo deja los objetos sin nombre; no se cachea el fallo
+      // para poder reintentar más adelante.
+    }
+  }
+
+  const out: Record<number, GameItem> = {};
+  for (const id of wanted) {
+    const item = _itemCache.get(id);
+    if (item) out[id] = item;
+  }
+  return out;
+}

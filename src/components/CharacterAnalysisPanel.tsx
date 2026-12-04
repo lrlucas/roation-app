@@ -3,9 +3,11 @@
  * calculado por `characterAnalysis` y no sabe de qué clase ni spec es, así que
  * sirve igual para cualquiera que se añada después.
  */
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { CharacterAnalysisResult } from '../utils/characterAnalysis';
 import type { CharacterBuild, GearPiece, Distribution } from '../utils/characterBuild';
+import { useItemIndex } from '../hooks/useItemIndex';
+import type { ItemIndex } from '../hooks/useItemIndex';
 
 const ACCENT = '#38bdf8';
 const DIM = '#64748b';
@@ -104,29 +106,58 @@ function ItemIcon({ piece }: { piece: GearPiece }) {
   );
 }
 
-/** Lista compacta «70% id (14)», ordenada por uso. */
-function DistributionList({ entries, max = 3 }: { entries: Distribution[]; max?: number }) {
+/**
+ * Lista compacta ordenada por uso. `items` resuelve nombre e icono por id
+ * cuando la fuente no los trae (el caso de las gemas).
+ */
+function DistributionList({
+  entries,
+  max = 3,
+  items,
+  showIcon = false,
+}: {
+  entries: Distribution[];
+  max?: number;
+  items?: ItemIndex;
+  showIcon?: boolean;
+}) {
   if (entries.length === 0) return <span style={{ color: DIM }}>—</span>;
   const shown = entries.slice(0, max);
   return (
     <>
-      {shown.map(d => (
-        <span key={d.id} style={TAG} title={`${d.count} jugador(es)`}>
-          {d.name ? (
-            <a
-              href={`https://www.wowhead.com/item=${d.id}`}
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: 'inherit', textDecoration: 'none' }}
-            >
-              {d.name}
-            </a>
-          ) : (
-            `#${d.id}`
-          )}
-          <span style={{ color: ACCENT, marginLeft: 5 }}>{d.pct}%</span>
-        </span>
-      ))}
+      {shown.map(d => {
+        const resolved = items?.[d.id];
+        const label = d.name ?? resolved?.name ?? `#${d.id}`;
+        return (
+          <a
+            key={d.id}
+            href={`https://www.wowhead.com/item=${d.id}`}
+            target="_blank"
+            rel="noreferrer"
+            title={`${label} · ${d.count} jugador(es)`}
+            style={{
+              ...TAG,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              textDecoration: 'none',
+            }}
+          >
+            {showIcon && (
+              <img
+                src={iconUrl(resolved?.icon ?? null)}
+                alt=""
+                style={{ width: 18, height: 18, borderRadius: 3, display: 'block' }}
+                onError={e => {
+                  (e.target as HTMLImageElement).src = iconUrl(null);
+                }}
+              />
+            )}
+            <span>{label}</span>
+            <span style={{ color: ACCENT }}>{d.pct}%</span>
+          </a>
+        );
+      })}
       {entries.length > max && (
         <span style={{ ...TAG, color: DIM }}>+{entries.length - max}</span>
       )}
@@ -134,8 +165,39 @@ function DistributionList({ entries, max = 3 }: { entries: Distribution[]; max?:
   );
 }
 
+/** Chip de una gema engarzada: icono, nombre y enlace a Wowhead. */
+function GemChip({ id, items }: { id: number; items: ItemIndex }) {
+  const resolved = items[id];
+  return (
+    <a
+      href={`https://www.wowhead.com/item=${id}`}
+      target="_blank"
+      rel="noreferrer"
+      title={resolved?.name ?? `Objeto ${id}`}
+      style={{
+        ...TAG,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        color: '#c4b5fd',
+        textDecoration: 'none',
+      }}
+    >
+      <img
+        src={iconUrl(resolved?.icon ?? null)}
+        alt=""
+        style={{ width: 16, height: 16, borderRadius: 3, display: 'block' }}
+        onError={e => {
+          (e.target as HTMLImageElement).src = iconUrl(null);
+        }}
+      />
+      <span>{resolved?.name ?? `#${id}`}</span>
+    </a>
+  );
+}
+
 /** Tabla de equipo de una build, para la fila desplegada de cada jugador. */
-function GearDetail({ build }: { build: CharacterBuild }) {
+function GearDetail({ build, items }: { build: CharacterBuild; items: ItemIndex }) {
   const pieces = build.gear.filter(p => p.id > 0);
   if (pieces.length === 0) {
     return <div style={{ color: DIM, fontSize: 12.5, padding: '10px 0' }}>Sin datos de equipo.</div>;
@@ -198,15 +260,7 @@ function GearDetail({ build }: { build: CharacterBuild }) {
                 <span style={{ color: DIM }}>—</span>
               ) : (
                 p.gems.map((g, i) => (
-                  <a
-                    key={`${g.id}-${i}`}
-                    href={`https://www.wowhead.com/item=${g.id}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ ...TAG, color: '#c4b5fd', textDecoration: 'none' }}
-                  >
-                    #{g.id}
-                  </a>
+                  <GemChip key={`${g.id}-${i}`} id={g.id} items={items} />
                 ))
               )}
             </td>
@@ -224,6 +278,18 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
 
   const enchantableSlots = summary.slots.filter(s => s.enchantable);
   const gemmedSlots = summary.slots.filter(s => s.avgGems > 0);
+
+  // WCL devuelve las gemas solo como id; nombre e icono se resuelven aparte.
+  // Se piden todas las del análisis de una vez, incluidas las de las filas que
+  // el usuario aún no ha desplegado, para que no parpadeen al abrirlas.
+  const gemIds = useMemo(
+    () => [
+      ...summary.gems.map(g => g.id),
+      ...builds.flatMap(b => b.gear.flatMap(p => p.gems.map(g => g.id))),
+    ],
+    [summary.gems, builds],
+  );
+  const { items: gemItems } = useItemIndex(gemIds);
 
   return (
     <div>
@@ -371,7 +437,7 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
             {gemmedSlots.map(s => `${s.slotName} (${s.avgGems})`).join(', ') || '—'}.
           </p>
           <div>
-            <DistributionList entries={summary.gems} max={10} />
+            <DistributionList entries={summary.gems} max={12} items={gemItems} showIcon />
           </div>
         </div>
       )}
@@ -441,7 +507,7 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
                   {open && (
                     <tr>
                       <td colSpan={10} style={{ ...TD, backgroundColor: '#0f141f' }}>
-                        <GearDetail build={b} />
+                        <GearDetail build={b} items={gemItems} />
                       </td>
                     </tr>
                   )}
