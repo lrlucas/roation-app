@@ -13,7 +13,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import FiltersPanel from './FiltersPanel';
 import CharacterAnalysisPanel from './CharacterAnalysisPanel';
-import OwnCharacterCard from './OwnCharacterCard';
 import { ReportInputCard, FightsList, FightPlayersList } from './ReportPicker';
 import { useReportPicker } from '../hooks/useReportPicker';
 import type { FilterState, ReportFight } from '../types/warcraftlogs';
@@ -290,10 +289,6 @@ export default function CharacterAnalysisView() {
     }
   }
 
-  const unnamedPieces = ownBuildNamed
-    ? ownBuildNamed.gear.filter(p => p.id > 0 && !p.name).length
-    : 0;
-
   const pct =
     progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
 
@@ -361,13 +356,11 @@ export default function CharacterAnalysisView() {
         </div>
       )}
       {ownError && <div style={ERROR_BOX}>{ownError}</div>}
-      {ownBuildNamed && ownMeta && (
-        <OwnCharacterCard
-          build={ownBuildNamed}
-          className={ownMeta.className}
-          specName={ownMeta.specName}
-          unnamedPieces={unnamedPieces}
-        />
+      {ownBuildNamed && ownMeta && !result && (
+        <div style={{ ...INTRO, color: '#64748b', fontSize: 13 }}>
+          Personaje cargado: <strong style={{ color: '#e2e8f0' }}>{ownBuildNamed.name}</strong> (
+          {ownMeta.className} {ownMeta.specName}). Busca los rankings abajo para compararlo.
+        </div>
       )}
 
       {/* ── Top 20 ───────────────────────────────────────────────────────── */}

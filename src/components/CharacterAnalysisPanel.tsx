@@ -134,9 +134,8 @@ function DistributionList({ entries, max = 3 }: { entries: Distribution[]; max?:
   );
 }
 
-/** Tabla de equipo de una build. Exportada para reutilizarla en la tarjeta del
- *  personaje propio, que usa el mismo modelo. */
-export function GearDetail({ build }: { build: CharacterBuild }) {
+/** Tabla de equipo de una build, para la fila desplegada de cada jugador. */
+function GearDetail({ build }: { build: CharacterBuild }) {
   const pieces = build.gear.filter(p => p.id > 0);
   if (pieces.length === 0) {
     return <div style={{ color: DIM, fontSize: 12.5, padding: '10px 0' }}>Sin datos de equipo.</div>;
