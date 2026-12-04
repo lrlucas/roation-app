@@ -7,6 +7,8 @@ interface ApmPhase {
   apm: number;
   casts: number;
   durationSec: number;
+  /** Tiempo muerto en la fase (s). Ausente en pulls cacheados antes de esta métrica. */
+  downtimeSec?: number;
   name?: string;
 }
 
@@ -29,6 +31,12 @@ interface PullData {
   patch: string;
   timestamp: string;
   dps: number;
+  /** Curación efectiva por segundo. Solo en pulls de healer. */
+  hps?: number;
+  /** Métrica principal del rol. Ausente en pulls cacheados antes del soporte
+   *  de healers, donde `dps` cumplía ese papel. */
+  throughput?: number;
+  role?: 'dps' | 'healer';
   duration: number;
   metrics: Record<string, number>;
   apm_by_phase?: ApmPhase[];
@@ -55,6 +63,8 @@ interface SpecAnalyzerProps {
     };
     /** APM del Top 20 agregado por id de fase (clave = String(phaseId)). */
     apm_by_phase?: Record<string, { avg: number; p25: number; p75: number; sample?: number }>;
+    /** Tiempo muerto (s) del Top 20 agregado por id de fase. */
+    downtime_by_phase?: Record<string, { avg: number; p25: number; p75: number; sample?: number }>;
     players: any[];
   } | null;
   isFromCache?: boolean;
@@ -133,6 +143,26 @@ export default function SpecAnalyzer({
   const formatPhaseDuration = (sec: number) =>
     `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, '0')}`;
 
+  // Tiempo muerto por fase: agregados del Top 20 (si el caché ya los tiene) y,
+  // con comparación individual activa, el valor del jugador de referencia.
+  const downtimePhaseAggregatesRaw: Record<string, { avg: number; p25: number; p75: number; sample?: number }> =
+    dynamicScores.downtime_by_phase ?? {};
+  const downtimePhaseAggregates = comparisonPlayer?.apm_by_phase
+    ? Object.fromEntries(
+        Object.entries(downtimePhaseAggregatesRaw).map(([k, agg]) => {
+          const pv = comparisonPlayer.apm_by_phase!.find(p => String(p.phase) === k)?.downtimeSec;
+          return [k, pv != null ? { ...agg, avg: pv } : agg];
+        })
+      )
+    : downtimePhaseAggregatesRaw;
+
+  // Total del pull del usuario: las fases particionan el combate, así que la
+  // suma por fase es el tiempo muerto total. Solo si el pull ya trae la métrica.
+  const userDowntimePhases = userApmPhases.filter(p => typeof p.downtimeSec === 'number');
+  const userTotalDowntimeSec = userDowntimePhases.length > 0
+    ? userDowntimePhases.reduce((s, p) => s + (p.downtimeSec || 0), 0)
+    : null;
+
   // Promedio de casts y duración por fase del Top 20, derivado de los datos
   // por jugador ya guardados en el caché (no requiere re-analizar).
   const phaseCastAverages: Record<string, { casts: number; durationSec: number; n: number }> = {};
@@ -156,11 +186,19 @@ export default function SpecAnalyzer({
     });
   }
 
+  // Rendimiento del rol: HPS para healers, DPS para el resto. Los pulls guardados
+  // antes del soporte de healers no tienen `throughput`, y ahí `dps` es el valor.
+  const specRole = specModule.role ?? userPullData?.role ?? 'dps';
+  const throughputLabel = specRole === 'healer' ? 'HPS' : 'DPS';
+  const userThroughput = userPullData
+    ? (userPullData.throughput ?? userPullData.dps)
+    : 0;
+
   // Per-metric UI definitions + DPS-gain estimates come from the spec module.
   const metricsInfo = specModule.getMetricsInfo(effAggregates);
   const dpsGains = specModule.computeDpsGains?.(userPullData?.metrics, effAggregates) ?? {};
   const totalDpsRecuperables = Object.values(dpsGains).reduce((sum, g) => sum + (g || 0), 0);
-  const dpsObjetivo = userPullData ? userPullData.dps + totalDpsRecuperables : 0;
+  const dpsObjetivo = userThroughput + totalDpsRecuperables;
 
   // Build computed metrics list
   const computedMetrics = Object.keys(metricsInfo).map(key => {
@@ -275,7 +313,7 @@ export default function SpecAnalyzer({
       summaryElement = (
         <>
           <span style={{ color: '#fb5e74', fontWeight: 700 }}>Estás dejando margen de mejora en tu rotación.</span>{' '}
-          {listStr} — ahí está la mayor parte de tu DPS perdido.
+          {listStr} — ahí está la mayor parte de tu {throughputLabel} perdido.
         </>
       );
     } else {
@@ -624,10 +662,10 @@ export default function SpecAnalyzer({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', justifyContent: 'flex-end', marginTop: '8px' }}>
                   <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: '40px', letterSpacing: '-0.02em', color: '#f7f8fb' }}>
-                    {userPullData.dps.toLocaleString()}
+                    {userThroughput.toLocaleString()}
                   </span>
                   <span style={{ fontSize: '14px', fontWeight: 700, color: '#7c8090', letterSpacing: '0.04em' }}>
-                    DPS
+                    {throughputLabel}
                   </span>
                 </div>
                 <a
@@ -681,10 +719,10 @@ export default function SpecAnalyzer({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
               <div>
                 <div style={{ fontSize: '20px', color: '#54d196', fontWeight: 800, fontFamily: "'Space Grotesk', sans-serif" }}>
-                  +{Math.round(totalDpsRecuperables).toLocaleString()} DPS recuperables
+                  +{Math.round(totalDpsRecuperables).toLocaleString()} {throughputLabel} recuperables
                 </div>
                 <div style={{ fontSize: '13px', color: '#9095a4', marginTop: '4px', fontWeight: 500 }}>
-                  {getCount('critico') + getCount('atencion')} ajustes priorizados abajo · objetivo {Math.round(dpsObjetivo).toLocaleString()} DPS
+                  {getCount('critico') + getCount('atencion')} ajustes priorizados abajo · objetivo {Math.round(dpsObjetivo).toLocaleString()} {throughputLabel}
                 </div>
               </div>
             </div>
@@ -694,13 +732,13 @@ export default function SpecAnalyzer({
               <div style={{ width: '100%', height: '10px', backgroundColor: '#121319', borderRadius: '5px', position: 'relative', overflow: 'hidden' }}>
                 <div style={{
                   height: '100%',
-                  width: `${Math.min(100, (userPullData.dps / dpsObjetivo) * 100)}%`,
+                  width: `${Math.min(100, (userThroughput / dpsObjetivo) * 100)}%`,
                   backgroundColor: '#54d196',
                   borderRadius: '5px'
                 }}></div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#6c7080', marginTop: '6px', fontWeight: 600, fontFamily: "'JetBrains Mono', monospace" }}>
-                <span>actual {userPullData.dps.toLocaleString()}</span>
+                <span>actual {userThroughput.toLocaleString()}</span>
                 <span>potencial {Math.round(dpsObjetivo).toLocaleString()}</span>
               </div>
             </div>
@@ -717,6 +755,16 @@ export default function SpecAnalyzer({
               <span style={{ fontFamily: "'JetBrains Mono',monospace", fontSize: '12px', fontWeight: 600, color: '#6c7080' }}>
                 · acciones por minuto vs {comparisonPlayer ? comparisonPlayer.name : `Top ${meta.sample_size}`}
               </span>
+              {userTotalDowntimeSec != null && (
+                <span style={{ fontFamily: "'JetBrains Mono',monospace", fontSize: '12px', fontWeight: 600, color: '#6c7080', marginLeft: 'auto' }}>
+                  sin castear (total): <strong style={{ color: userTotalDowntimeSec > 0 ? '#f7943b' : '#54d196' }}>
+                    {userTotalDowntimeSec.toFixed(1)}s
+                  </strong>
+                  {userPullData.duration > 0 && (
+                    <span> · {((userTotalDowntimeSec / userPullData.duration) * 100).toFixed(1)}% del pull</span>
+                  )}
+                </span>
+              )}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '12px' }}>
               {userApmPhases.map(p => {
@@ -776,6 +824,27 @@ export default function SpecAnalyzer({
                             : 'Top 20: sin datos — recarga el caché'}
                         </span>
                       </div>
+                      {typeof p.downtimeSec === 'number' && (() => {
+                        const dtAgg = downtimePhaseAggregates[String(p.phase)];
+                        // Menos es mejor: ámbar si supera la referencia, rojo si la supera con margen.
+                        let dtColor = '#c2c6d2';
+                        if (dtAgg && p.downtimeSec! > dtAgg.avg + 1) {
+                          dtColor = p.downtimeSec! > dtAgg.avg * 1.5 + 2 ? '#fb5e74' : '#f7943b';
+                        }
+                        const dtPct = p.durationSec > 0
+                          ? ` (${((p.downtimeSec! / p.durationSec) * 100).toFixed(0)}%)`
+                          : '';
+                        return (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: '#8b8f9e' }}>
+                            <span>Sin castear: <strong style={{ color: dtColor }}>{p.downtimeSec!.toFixed(1)}s</strong>{dtPct}</span>
+                            {dtAgg && (
+                              <span style={{ color: '#5d6170' }}>
+                                {comparisonPlayer ? comparisonPlayer.name : 'obj'} {dtAgg.avg.toFixed(1)}s
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {(() => {
                         const refEntry = comparisonPlayer?.apm_by_phase?.find(cp => cp.phase === p.phase);
                         const target = refEntry
@@ -877,7 +946,7 @@ export default function SpecAnalyzer({
                     outline: 'none'
                   }}
                 >
-                  <option value="impacto">Impacto en DPS</option>
+                  <option value="impacto">Impacto en {throughputLabel}</option>
                   <option value="severidad">Severidad</option>
                   <option value="nombre">Nombre</option>
                 </select>
@@ -1049,7 +1118,7 @@ export default function SpecAnalyzer({
                   {/* DPS Gain Banner tip */}
                   {m.dpsGain > 0 && (
                     <div style={{ marginTop: '10px', display: 'flex', gap: '8px', alignItems: 'center', padding: '10px 14px', borderRadius: '9px', backgroundColor: 'rgba(16, 185, 129, 0.04)', border: '1px solid rgba(16, 185, 129, 0.12)', color: '#34d399', fontSize: '13px', fontWeight: 600 }}>
-                      <span>🚀 <strong>+ {Math.round(m.dpsGain).toLocaleString()} DPS recuperables</strong></span>
+                      <span>🚀 <strong>+ {Math.round(m.dpsGain).toLocaleString()} {throughputLabel} recuperables</strong></span>
                       <span style={{ color: '#64748b', fontSize: '11.5px', fontWeight: 500 }}>· {metricsInfo[m.key]?.simcraftText}</span>
                     </div>
                   )}

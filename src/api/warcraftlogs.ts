@@ -124,17 +124,33 @@ export async function getZones(expansionId: number): Promise<Zone[]> {
   return data.worldData.expansion.zones;
 }
 
+/** Métrica de ranking de WCL. `dps` para specs de daño, `hps` para healers. */
+export type RankingMetric = 'dps' | 'hps';
+
+/** Valor de `region` que pide el ranking MUNDIAL (sin filtrar por región).
+ *  WCL devuelve el top global cuando la query omite `serverRegion`. */
+export const WORLD_REGION = 'WORLD';
+
+/** True si la región pedida es el mundial (o no se especificó ninguna). */
+export function isWorldRegion(region?: string | null): boolean {
+  return !region || region === WORLD_REGION;
+}
+
 export interface GetRankingsParams {
   encounterId: number;
   difficulty:  number;
   className:   string;
   specName:    string;
-  region:      string;
+  /** Región de los rankings (US, EU, …). `WORLD`, null o vacío → ranking mundial. */
+  region?:     string | null;
   serverSlug?: string;
   page?:       number;
   /** WCL partition id (per patch). Resolved dynamically from the zone's
    *  partitions; omit to use WCL's default (latest) partition. */
   partition?:  number | null;
+  /** Métrica por la que rankear. Omitir → WCL usa `dps` (comportamiento previo).
+   *  ⚠️ Nunca enviar `null` explícito: la API responde 500. */
+  metric?:     RankingMetric | null;
   /** Incluye talents/gear de cada parse (necesario para filtrar por hero talent). */
   includeCombatantInfo?: boolean;
 }
@@ -149,10 +165,11 @@ export async function getRankings(params: GetRankingsParams): Promise<RankingsDa
       $difficulty:  Int!
       $className:   String!
       $specName:    String!
-      $serverRegion: String!
+      $serverRegion: String
       $serverSlug:  String
       $page:        Int
       $partition:   Int
+      $metric:      CharacterRankingMetricType
       $includeCombatantInfo: Boolean
     ) {
       worldData {
@@ -165,6 +182,7 @@ export async function getRankings(params: GetRankingsParams): Promise<RankingsDa
             serverSlug:   $serverSlug
             page:         $page
             partition:    $partition
+            metric:       $metric
             includeCombatantInfo: $includeCombatantInfo
           )
         }
@@ -175,11 +193,14 @@ export async function getRankings(params: GetRankingsParams): Promise<RankingsDa
     difficulty:   params.difficulty,
     className:    params.className,
     specName:     params.specName,
-    serverRegion: params.region,
+    serverRegion: isWorldRegion(params.region) ? undefined : params.region,
     serverSlug:   params.serverSlug || null,
     page:         params.page ?? 1,
     // Pass the partition id straight through; null/undefined → WCL default (latest patch).
     partition:    params.partition ?? undefined,
+    // `undefined` omite la variable del JSON y WCL cae a su default (`dps`).
+    // Enviar `null` explícito hace que la API devuelva un error 500.
+    metric:       params.metric ?? undefined,
     includeCombatantInfo: params.includeCombatantInfo ?? false,
   });
 
@@ -840,6 +861,9 @@ export interface FetchPlayerEventsParams {
    *  el Dawn Crystal). Añade una query extra de debuffs sobre aliados y trae el
    *  icono de la habilidad desde masterData. */
   trackCrystalDebuff?: boolean;
+  /** Rol del spec. 'healer' añade el stream de Healing y calcula HPS desde el
+   *  summary table. Omitir → 'dps' (comportamiento previo). */
+  role?: 'dps' | 'healer';
 }
 
 /** Nombre del debuff de la mecánica del Dawn Crystal en Midnight Falls. */
@@ -864,7 +888,13 @@ export interface PlayerEventsResponse {
   bossId: number;
   bossName: string;
   ilvl: number;
+  /** Daño directo del jugador por segundo (no incluye mascotas). */
   dps: number;
+  /** Curación efectiva por segundo (sin overheal). 0 para specs de daño. */
+  hps: number;
+  /** Rendimiento del rol: `hps` para healers, `dps` para el resto. Es el número
+   *  que el UI muestra como métrica principal del pull. */
+  throughput: number;
   /** Transiciones de fase del combate (timestamps absolutos del reporte, ms).
    *  Vacío si el jefe no tiene fases o el log no las registró. */
   phaseTransitions: { id: number; startTime: number }[];
@@ -880,6 +910,9 @@ export interface PlayerEventsResponse {
     meleeHits: any[];
     resources: any[];
     summons: any[];
+    /** Eventos de curación del jugador (heal/absorbed). Solo se piden con role
+     *  'healer'; vacío para specs de daño. */
+    heals: any[];
   };
 }
 
@@ -995,6 +1028,14 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
   const fightDurationSec = (fight.endTime - fight.startTime) / 1000;
   const dps = fightDurationSec > 0 ? Math.round(totalDamage / fightDurationSec) : 0;
 
+  // HPS desde el summary table (`healingDone.total` ya es curación EFECTIVA,
+  // sin overheal). Se calcula siempre: un DPS puede tener curación residual y
+  // el coste es cero, ya que la tabla viene en la misma query.
+  const healingDone = tableData.healingDone || [];
+  const playerHealing = healingDone.find((p: any) => p.name.toLowerCase() === params.playerName.toLowerCase());
+  const totalHealing = playerHealing?.total || 0;
+  const hps = fightDurationSec > 0 ? Math.round(totalHealing / fightDurationSec) : 0;
+
   // NOTA: combinar sourceID con hostilityType: Enemies devuelve 0 eventos para
   // Debuffs (la perspectiva source/target se invierte en eventos hostiles).
   // Filtramos por habilidad en el servidor (para no superar el límite de 10k
@@ -1011,6 +1052,11 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
   // Es un debuff sobre aliados, así que va sin hostilityType (Friendlies por defecto)
   // y sin sourceID (lo aplica el jefe); el portador se resuelve por targetID.
   const crystalFilter = `ability.name = "${CRYSTAL_DEBUFF_NAME}"`;
+  // `includeResources: true` adjunta a cada cast el estado del jugador en ese
+  // instante: classResources (maná = type 0), hitPoints/maxHitPoints del objetivo,
+  // stats e itemLevel. Es la única vía para leer maná — sin este flag los eventos
+  // no traen classResources (verificado contra la API).
+  const isHealer = params.role === 'healer';
   // Primera página de cada dataType en una sola query (1 round-trip en el caso
   // común). Cada bloque pide `nextPageTimestamp`; solo los dataTypes que saturan
   // el límite (normalmente DamageDone en AoE) harán llamadas extra de paginación.
@@ -1020,8 +1066,9 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
       reportData {
         report(code: $code) {
           combatantInfo: events(fightIDs: [$fightID], dataType: CombatantInfo, sourceID: $sourceID) { data }
-          casts: events(fightIDs: [$fightID], dataType: Casts, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }
+          casts: events(fightIDs: [$fightID], dataType: Casts, sourceID: $sourceID, includeResources: true, limit: 10000) { data nextPageTimestamp }
           buffs: events(fightIDs: [$fightID], dataType: Buffs, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }
+          ${isHealer ? `heals: events(fightIDs: [$fightID], dataType: Healing, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }` : ''}
           ${hasPetBuffs ? `petBuffs: events(fightIDs: [$fightID], dataType: Buffs, sourceID: $sourceID, abilityID: ${petBuffId}, limit: 10000) { data nextPageTimestamp }` : ''}
           ${hasDebuffs ? `debuffs: events(fightIDs: [$fightID], dataType: Debuffs, hostilityType: Enemies, filterExpression: ${JSON.stringify(debuffFilter)}, limit: 10000) { data nextPageTimestamp }` : ''}
           ${params.trackCrystalDebuff ? `crystalDebuffs: events(fightIDs: [$fightID], dataType: Debuffs, filterExpression: ${JSON.stringify(crystalFilter)}, limit: 10000) { data nextPageTimestamp }` : ''}
@@ -1063,6 +1110,8 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
     return [...firstPage, ...rest];
   };
 
+  // La paginación debe repetir `includeResources` o las páginas 2+ perderían el maná.
+  const castArgs = `sourceID: ${sourceID}, includeResources: true`;
   const srcArgs = `sourceID: ${sourceID}`;
   const debuffArgs = `hostilityType: Enemies, filterExpression: ${JSON.stringify(debuffFilter)}`;
 
@@ -1073,8 +1122,8 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
 
   const crystalArgs = `filterExpression: ${JSON.stringify(crystalFilter)}`;
 
-  const [casts, playerBuffs, petBuffs, debuffsRaw, meleeHits, resources, summons, crystalDebuffs] = await Promise.all([
-    collectPaged(repEvents?.casts, 'Casts', srcArgs),
+  const [casts, playerBuffs, petBuffs, debuffsRaw, meleeHits, resources, summons, crystalDebuffs, heals] = await Promise.all([
+    collectPaged(repEvents?.casts, 'Casts', castArgs),
     collectPaged(repEvents?.buffs, 'Buffs', srcArgs),
     collectPaged(repEvents?.petBuffs, 'Buffs', petBuffArgs),
     collectPaged(repEvents?.debuffs, 'Debuffs', debuffArgs),
@@ -1083,6 +1132,9 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
     collectPaged(repEvents?.summons, 'Summons', srcArgs),
     params.trackCrystalDebuff
       ? collectPaged(repEvents?.crystalDebuffs, 'Debuffs', crystalArgs)
+      : Promise.resolve([] as any[]),
+    isHealer
+      ? collectPaged(repEvents?.heals, 'Healing', srcArgs)
       : Promise.resolve([] as any[]),
   ]);
 
@@ -1095,9 +1147,11 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
   // CombatantInfo: spec, haste real (para GCD), ilvl del gear y talentTree crudo.
   const ciEvent = (repEvents?.combatantInfo?.data || [])[0] || {};
   const gear = Array.isArray(ciEvent.gear) ? ciEvent.gear : [];
+  // Camisa y tabardo reportan itemLevel 1 (slots vacíos, 0) y hunden el promedio
+  // ~18 puntos; WCL los excluye de su ilvl mostrado, así que filtramos > 1.
   const gearIlvls = gear
     .map((g: any) => g?.itemLevel)
-    .filter((n: any) => typeof n === 'number' && n > 0);
+    .filter((n: any) => typeof n === 'number' && n > 1);
   const gearIlvl = gearIlvls.length
     ? Math.round(gearIlvls.reduce((a: number, b: number) => a + b, 0) / gearIlvls.length)
     : null;
@@ -1120,6 +1174,8 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
     bossName: fight.name || 'Unknown Boss',
     ilvl: resolvedIlvl,
     dps,
+    hps,
+    throughput: isHealer ? hps : dps,
     phaseTransitions: fight.phaseTransitions || [],
     crystalDebuffs,
     crystalAbility,
@@ -1131,8 +1187,107 @@ export async function fetchPlayerEvents(params: FetchPlayerEventsParams): Promis
       meleeHits,
       resources,
       summons,
+      heals,
     },
   };
 }
 
 
+
+// ── Ventana de Dominion of Argus: fetch liviano ───────────────────────────────
+
+export interface FetchArgusEventsParams {
+  code: string;
+  fightID: number;
+  playerName: string;
+}
+
+export interface ArgusEventsResponse {
+  fightStartTime: number;
+  fightEndTime: number;
+  actorId: number;
+  /** Nombre del jefe del pull, tal como lo reporta el log. */
+  bossName: string;
+  events: { casts: any[]; buffs: any[]; summons: any[] };
+}
+
+/**
+ * Trae SOLO los streams que necesita `analyzeArgusWindows`: Casts (los hechizos
+ * de la ventana), Buffs (para delimitar Dominion of Argus) y Summons (demonios).
+ *
+ * Es deliberadamente más barato que `fetchPlayerEvents`, que además descarga
+ * DamageDone, Resources, Debuffs, CombatantInfo y el summary table. Analizar 20
+ * parses de golpe multiplica ese coste contra el rate limit por puntos de WCL
+ * sin aportar nada: el DPS y el ilvl del Top 20 ya vienen en la propia entrada
+ * del ranking.
+ */
+export async function fetchArgusEvents(params: FetchArgusEventsParams): Promise<ArgusEventsResponse> {
+  const metaData = await gql<any>(
+    `query GetArgusFightMeta($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          fights(fightIDs: [$fightID]) { startTime endTime name }
+          masterData { actors { id name type } }
+        }
+      }
+    }`,
+    { code: params.code, fightID: params.fightID },
+  );
+
+  const report = metaData.reportData?.report;
+  const fight = report?.fights?.[0];
+  if (!fight) {
+    throw new Error(`Combate ${params.fightID} no encontrado en el reporte ${params.code}`);
+  }
+
+  const target = params.playerName.toLowerCase();
+  const player = (report?.masterData?.actors || []).find(
+    (a: any) => a?.type === 'Player' && a?.name?.toLowerCase() === target,
+  );
+  if (!player) {
+    throw new Error(`Jugador ${params.playerName} no encontrado en el reporte ${params.code}`);
+  }
+  const sourceID: number = player.id;
+
+  const eventsData = await gql<any>(
+    `query GetArgusEvents($code: String!, $fightID: Int!, $sourceID: Int!) {
+      reportData {
+        report(code: $code) {
+          casts: events(fightIDs: [$fightID], dataType: Casts, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }
+          buffs: events(fightIDs: [$fightID], dataType: Buffs, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }
+          summons: events(fightIDs: [$fightID], dataType: Summons, sourceID: $sourceID, limit: 10000) { data nextPageTimestamp }
+        }
+      }
+    }`,
+    { code: params.code, fightID: params.fightID, sourceID },
+  );
+
+  const blocks = eventsData.reportData?.report;
+  const srcArgs = `sourceID: ${sourceID}`;
+
+  // Primera página + las que falten. Para un solo jugador casi nunca pagina,
+  // pero un pull muy largo puede pasarse del límite de 10k en Casts.
+  const collect = async (block: any, dataType: string): Promise<any[]> => {
+    const firstPage = Array.isArray(block?.data) ? block.data : (block?.data?.data || []);
+    const next = block?.nextPageTimestamp ?? null;
+    if (next == null) return firstPage;
+    const rest = await fetchRemainingPages(
+      params.code, params.fightID, dataType, srcArgs, next, fight.endTime,
+    );
+    return [...firstPage, ...rest];
+  };
+
+  const [casts, buffs, summons] = await Promise.all([
+    collect(blocks?.casts, 'Casts'),
+    collect(blocks?.buffs, 'Buffs'),
+    collect(blocks?.summons, 'Summons'),
+  ]);
+
+  return {
+    fightStartTime: fight.startTime,
+    fightEndTime: fight.endTime,
+    actorId: sourceID,
+    bossName: fight.name || 'Unknown Boss',
+    events: { casts, buffs, summons },
+  };
+}

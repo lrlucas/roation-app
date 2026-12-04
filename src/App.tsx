@@ -15,6 +15,7 @@ import AvoidableDamagePanel from './components/AvoidableDamagePanel';
 import RecapPanel from './components/RecapPanel';
 import ArgusCounterPanel from './components/ArgusCounterPanel';
 import ArgusCounterView from './components/ArgusCounterView';
+import ArgusTop20View from './components/ArgusTop20View';
 import UnholyDkPanel from './components/UnholyDkPanel';
 import { ReportInputCard, FightsList, FightPlayersList } from './components/ReportPicker';
 import { fetchFightPlayers } from './utils/reportPlayers';
@@ -23,7 +24,7 @@ import { getRankings, getReportEvents, getReportFightsWithPhases, fetchPlayerEve
 import type { FilterState, RankingsData, RankingEntry, ReportFight, ReportEncounterPhases } from './types/warcraftlogs';
 import { analyzePlayerCasts } from './utils/unholyDkAnalyzerUtils';
 import { analyzeArgusWindows } from './utils/demoWarlockAnalyzerUtils';
-import { getSpecModule, isSupportedSpec } from './specs';
+import { getSpecModule, isSupportedSpec, getSpecRole, rankingMetricForRole } from './specs';
 import type { UnholyDkMetrics } from './utils/unholyDkAnalyzerUtils';
 import { WOW_CLASSES, CURRENT_SEASON } from './data/wowData';
 import { doc, getDoc, setDoc, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
@@ -49,13 +50,55 @@ export interface ApmPhaseEntry {
   apm: number;
   casts: number;
   durationSec: number;
+  /** Tiempo muerto en la fase (s): huecos sin castear más allá de la gracia por GCD/cast time. */
+  downtimeSec: number;
   name?: string;
+}
+
+/** Gracia por hueco entre acciones: cast time/GCD + latencia normal. Solo el
+ *  exceso sobre esto cuenta como tiempo muerto. */
+const DOWNTIME_GAP_GRACE_MS = 2000;
+
+/**
+ * Intervalos de inactividad del jugador durante el combate, a partir de los
+ * ticks de actividad del stream de Casts (`begincast` y `cast`). El tramo
+ * begincast→cast de la misma habilidad es casteo (ocupado); cualquier otro
+ * hueco entre ticks cuenta como tiempo muerto solo en lo que exceda la gracia.
+ */
+function computeIdleIntervals(
+  casts: any[],
+  fightStart: number,
+  fightEnd: number,
+): [number, number][] {
+  const ticks = (casts || [])
+    .filter(e => e.type === 'cast' || e.type === 'begincast')
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const idle: [number, number][] = [];
+  let prevTs = fightStart;
+  let prevType: string | null = null;
+  let prevAbility = 0;
+  for (const t of ticks) {
+    const isHardcastFinish =
+      prevType === 'begincast' && t.type === 'cast' && t.abilityGameID === prevAbility;
+    if (!isHardcastFinish) {
+      const gapStart = prevTs + DOWNTIME_GAP_GRACE_MS;
+      if (t.timestamp > gapStart) idle.push([gapStart, t.timestamp]);
+    }
+    prevTs = t.timestamp;
+    prevType = t.type;
+    prevAbility = t.abilityGameID;
+  }
+  const tailStart = prevTs + DOWNTIME_GAP_GRACE_MS;
+  if (fightEnd > tailStart) idle.push([tailStart, fightEnd]);
+  return idle;
 }
 
 /**
  * APM por fase: divide el combate en ventanas según las transiciones de fase
  * y cuenta los casts del jugador en cada una. Si una fase se repite (p.ej.
  * vuelve tras una intermission), sus ventanas se acumulan en una sola entrada.
+ * Incluye el tiempo muerto (sin castear) atribuido a cada fase.
  */
 function computeApmByPhase(
   casts: any[],
@@ -77,22 +120,31 @@ function computeApmByPhase(
       }))
     : [{ phase: 0, start: fightStart, end: fightEnd }];
 
-  const byPhase = new Map<number, { casts: number; durationMs: number }>();
+  const idleIntervals = computeIdleIntervals(casts, fightStart, fightEnd);
+
+  const byPhase = new Map<number, { casts: number; durationMs: number; downtimeMs: number }>();
   for (const w of windows) {
     if (w.end <= w.start) continue;
     const count = casts.filter(c => c.type === 'cast' && c.timestamp >= w.start && c.timestamp < w.end).length;
-    const acc = byPhase.get(w.phase) || { casts: 0, durationMs: 0 };
+    let downtime = 0;
+    for (const [s, e] of idleIntervals) {
+      const overlap = Math.min(e, w.end) - Math.max(s, w.start);
+      if (overlap > 0) downtime += overlap;
+    }
+    const acc = byPhase.get(w.phase) || { casts: 0, durationMs: 0, downtimeMs: 0 };
     acc.casts += count;
     acc.durationMs += w.end - w.start;
+    acc.downtimeMs += downtime;
     byPhase.set(w.phase, acc);
   }
 
   return [...byPhase.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([phase, { casts: count, durationMs }]) => ({
+    .map(([phase, { casts: count, durationMs, downtimeMs }]) => ({
       phase,
       casts: count,
       durationSec: Math.round(durationMs / 1000),
+      downtimeSec: Number((downtimeMs / 1000).toFixed(1)),
       apm: durationMs > 0 ? Number((count / (durationMs / 60000)).toFixed(1)) : 0,
     }));
 }
@@ -109,7 +161,7 @@ export default function App() {
   const isBurstEnabled = import.meta.env.VITE_FEATURE_BURST === 'true';
   const isAvoidableEnabled = import.meta.env.VITE_FEATURE_AVOIDABLE === 'true';
   const isRecapEnabled = import.meta.env.VITE_FEATURE_RECAP === 'true';
-  const [activeFeature, setActiveFeature] = useState<'rotation' | 'burst' | 'analyzer' | 'avoidable' | 'recap' | 'argus' | 'unholy'>(isRotationEnabled ? 'rotation' : 'burst');
+  const [activeFeature, setActiveFeature] = useState<'rotation' | 'burst' | 'analyzer' | 'avoidable' | 'recap' | 'argus' | 'argusTop20' | 'unholy'>(isRotationEnabled ? 'rotation' : 'burst');
   const [selectedEncounterName, setSelectedEncounterName] = useState('');
   const [selectedDifficultyName, setSelectedDifficultyName] = useState('');
   const [searchedFilters, setSearchedFilters] = useState<FilterState | null>(null);
@@ -501,7 +553,8 @@ export default function App() {
               name: p.name,
               class: specModule.className,
               spec: specModule.specName,
-              amount: p.dps,
+              // Pulls cacheados antes del soporte de healers solo tienen `dps`.
+              amount: p.throughput ?? p.dps,
               bracketData: p.ilvl,
               duration: p.duration * 1000,
               startTime: 0,
@@ -529,6 +582,7 @@ export default function App() {
           playerName: player.name,
           debuffIds: specModule.debuffIds,
           petBuffIds: specModule.petBuffIds,
+          role: getSpecRole(specModule),
         });
 
         const metrics = specModule.analyze(
@@ -570,6 +624,11 @@ export default function App() {
           patch: searchedFilters?.patch || CURRENT_SEASON.patch,
           timestamp: new Date().toISOString(),
           dps: response.dps,
+          hps: response.hps,
+          // Métrica principal del rol (HPS en healers). `dps` se conserva para
+          // no romper los pulls ya guardados en Firestore.
+          throughput: response.throughput,
+          role: getSpecRole(specModule),
           duration: Math.round((response.fightEndTime - response.fightStartTime) / 1000),
           metrics: metrics,
           apm_by_phase: apmByPhase,
@@ -661,7 +720,8 @@ export default function App() {
               name: p.name,
               class: specModule.className,
               spec: specModule.specName,
-              amount: p.dps,
+              // Pulls cacheados antes del soporte de healers solo tienen `dps`.
+              amount: p.throughput ?? p.dps,
               bracketData: p.ilvl,
               duration: p.duration * 1000,
               startTime: 0,
@@ -716,6 +776,7 @@ export default function App() {
               debuffIds: specModule.debuffIds,
               petBuffIds: specModule.petBuffIds,
               trackCrystalDebuff: trackCrystal,
+              role: getSpecRole(specModule),
             });
 
             const metrics = specModule.analyze(
@@ -735,7 +796,12 @@ export default function App() {
               name: entry.name,
               realm: entry.server.name || 'Unknown',
               ilvl: response.ilvl,
+              // `entry.amount` es el valor del ranking, que ya viene en la métrica
+              // del rol (HPS para healers), así que sirve de respaldo para ambos.
               dps: response.dps || Math.round(entry.amount),
+              hps: response.hps,
+              throughput: response.throughput || Math.round(entry.amount),
+              role: getSpecRole(specModule),
               duration: Math.round((response.fightEndTime - response.fightStartTime) / 1000), // seconds
               report_code: entry.report.code,
               fight_id: entry.report.fightID,
@@ -786,6 +852,17 @@ export default function App() {
         }
       });
 
+      // Tiempo muerto por fase del Top 20 (misma estructura que el APM por fase).
+      const downtimeByPhaseAgg: Record<string, { avg: number; p25: number; p75: number; sample: number }> = {};
+      apmPhaseIds.forEach(id => {
+        const values = results
+          .map(r => (r.apm_by_phase || []).find((p: any) => p.phase === id)?.downtimeSec)
+          .filter((v: any): v is number => typeof v === 'number');
+        if (values.length > 0) {
+          downtimeByPhaseAgg[String(id)] = { ...calculateAggregates(values), sample: values.length };
+        }
+      });
+
       // Calculate ilvl range
       const ilvls = results.map(r => r.ilvl);
       const ilvlMin = Math.min(...ilvls);
@@ -811,6 +888,7 @@ export default function App() {
         },
         aggregates,
         apm_by_phase: apmByPhaseAgg,
+        downtime_by_phase: downtimeByPhaseAgg,
         players: results
       };
 
@@ -900,7 +978,8 @@ export default function App() {
               name: p.name,
               class: searchSpecModule.className,
               spec: searchSpecModule.specName,
-              amount: p.dps,
+              // Pulls cacheados antes del soporte de healers solo tienen `dps`.
+              amount: p.throughput ?? p.dps,
               bracketData: p.ilvl,
               duration: p.duration * 1000,
               startTime: 0,
@@ -934,6 +1013,10 @@ export default function App() {
     }
 
     try {
+      // Healers se rankean por HPS: pedir `dps` traería a los que más daño hacen.
+      const rankingMetric = rankingMetricForRole(
+        getSpecRole(getSpecModule(filters.className, filters.specName)),
+      );
       const data = await getRankings({
         encounterId: filters.encounterId,
         difficulty:  filters.difficulty,
@@ -944,6 +1027,7 @@ export default function App() {
           ? filters.realm.toLowerCase().replace(/['\s]/g, '-')
           : undefined,
         partition:   filters.partitionId,
+        metric:      rankingMetric,
       });
       setRankings(data);
     } catch (err) {
@@ -1164,6 +1248,27 @@ export default function App() {
                   Contador Manos de Gul'dan
                 </div>
                 <div
+                  onClick={() => { setActiveFeature('argusTop20'); setIsMenuOpen(false); }}
+                  style={{
+                    padding: '10px 12px',
+                    cursor: 'pointer',
+                    borderRadius: '6px',
+                    color: activeFeature === 'argusTop20' ? '#38bdf8' : '#e2e8f0',
+                    backgroundColor: activeFeature === 'argusTop20' ? 'rgba(56, 189, 248, 0.1)' : 'transparent',
+                    transition: 'background-color 0.2s',
+                    fontSize: '14px',
+                    fontWeight: activeFeature === 'argusTop20' ? 600 : 400
+                  }}
+                  onMouseEnter={(e) => {
+                    if (activeFeature !== 'argusTop20') e.currentTarget.style.backgroundColor = '#374151';
+                  }}
+                  onMouseLeave={(e) => {
+                    if (activeFeature !== 'argusTop20') e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
+                >
+                  Top 20 en Dominion of Argus
+                </div>
+                <div
                   onClick={() => { setActiveFeature('unholy'); setIsMenuOpen(false); }}
                   style={{
                     padding: '10px 12px',
@@ -1219,6 +1324,8 @@ export default function App() {
         <RecapPanel />
       ) : activeFeature === 'argus' ? (
         <ArgusCounterView />
+      ) : activeFeature === 'argusTop20' ? (
+        <ArgusTop20View />
       ) : activeFeature === 'unholy' ? (
         <UnholyDkPanel />
       ) : (

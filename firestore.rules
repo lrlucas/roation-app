@@ -18,6 +18,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Caché del Top 20 en la ventana de Dominion of Argus: la app lee un doc por
+    // id (jefe + dificultad + parche + región) y lo escribe con setDoc.
+    match /argus_top20_cache/{docId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+
     // Historial de pulls (usuario hardcodeado test_user por ahora).
     match /users/{userId}/pulls/{pullId} {
       allow read: if true;
