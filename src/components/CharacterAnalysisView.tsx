@@ -10,7 +10,7 @@
  * El trabajo de verdad está en `characterAnalysis` (qué se pide) y
  * `characterBuild` (cómo se modela); aquí solo hay estado de pantalla y caché.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import FiltersPanel from './FiltersPanel';
 import CharacterAnalysisPanel from './CharacterAnalysisPanel';
 import OwnCharacterCard from './OwnCharacterCard';
@@ -81,6 +81,24 @@ const PROGRESS_WRAP: React.CSSProperties = {
   marginTop: 14,
 };
 
+/**
+ * Valores con los que se rellena el formulario de búsqueda al elegir pull y
+ * personaje. `null` significa «no toques ese campo».
+ */
+interface Preselection {
+  encounterId: number | null;
+  difficultyId: number | null;
+  className: string | null;
+  specName: string | null;
+}
+
+const NO_PRESELECTION: Preselection = {
+  encounterId: null,
+  difficultyId: null,
+  className: null,
+  specName: null,
+};
+
 const SECTION_TITLE: React.CSSProperties = {
   color: '#9ca3af',
   fontSize: 11,
@@ -105,6 +123,54 @@ export default function CharacterAnalysisView() {
   const [ownMeta, setOwnMeta] = useState<{ className: string; specName: string } | null>(null);
   const [ownLoading, setOwnLoading] = useState(false);
   const [ownError, setOwnError] = useState<string | null>(null);
+
+  // ── Autorrelleno del formulario ───────────────────────────────────────────
+  const [preselection, setPreselection] = useState<Preselection>(NO_PRESELECTION);
+  const [pendingPreselection, setPendingPreselection] = useState<Preselection | null>(null);
+  const [availableEncounters, setAvailableEncounters] = useState<{ id: number; name: string }[]>([]);
+  const [preselectNotice, setPreselectNotice] = useState<string | null>(null);
+
+  /**
+   * `FiltersPanel` aplica cada valor en un efecto que depende del valor mismo,
+   * así que volver a elegir el mismo personaje tras haber cambiado un select a
+   * mano no dispararía nada. Pasamos primero por `NO_PRESELECTION` (que el
+   * panel ignora) para que el valor siguiente cuente siempre como un cambio.
+   */
+  useEffect(() => {
+    if (pendingPreselection) {
+      setPreselection(pendingPreselection);
+      setPendingPreselection(null);
+    }
+  }, [pendingPreselection]);
+
+  function queuePreselection(next: Preselection) {
+    setPreselection(NO_PRESELECTION);
+    setPendingPreselection(next);
+  }
+
+  /**
+   * Jefe y dificultad salen del propio pull. Si el jefe no está en la raid que
+   * tiene elegida el formulario, avisamos en vez de dejar el select en blanco:
+   * `FiltersPanel` no permite preseleccionar la zona.
+   */
+  function preselectionForFight(fight: ReportFight, player: FightPlayer | null): Preselection {
+    const encounterId = fight.encounterID ?? null;
+    const knownHere =
+      encounterId !== null && availableEncounters.some(e => e.id === encounterId);
+
+    setPreselectNotice(
+      encounterId !== null && !knownHere && availableEncounters.length > 0
+        ? `«${fight.name}» no está en la raid seleccionada abajo. Elige la raid correcta y el jefe se podrá seleccionar.`
+        : null,
+    );
+
+    return {
+      encounterId: knownHere ? encounterId : null,
+      difficultyId: fight.difficulty ?? null,
+      className: player?.className || null,
+      specName: player?.specName || null,
+    };
+  }
 
   /** Nombres de objeto que aporta el Top 20; el log suelto solo da ids. */
   const itemNames = useMemo(
@@ -156,11 +222,19 @@ export default function CharacterAnalysisView() {
   async function handleSelectFight(fight: ReportFight) {
     setOwnBuild(null);
     setOwnError(null);
+    // El jefe y la dificultad ya se saben con el pull; la clase y la spec
+    // esperan a que elija personaje.
+    queuePreselection(preselectionForFight(fight, null));
     await picker.selectFight(fight);
   }
 
   async function handleSelectPlayer(player: FightPlayer) {
     picker.selectPlayer(player);
+    if (picker.selectedFight) {
+      // Se reaplica todo (jefe, dificultad, clase y spec) para que tras elegir
+      // personaje el formulario quede listo con un solo clic en «Buscar».
+      queuePreselection(preselectionForFight(picker.selectedFight, player));
+    }
     if (!picker.code || !picker.selectedFight) return;
 
     setOwnLoading(true);
@@ -268,8 +342,20 @@ export default function CharacterAnalysisView() {
       {/* ── Top 20 ───────────────────────────────────────────────────────── */}
       <div style={SECTION_TITLE}>Top {TOP_N} mundial</div>
 
+      {preselectNotice && <div style={WARN_BOX}>{preselectNotice}</div>}
+
       <div style={{ marginBottom: 20 }}>
-        <FiltersPanel onSearch={handleSearch} searching={loading} />
+        {/* Sin `lockClassSpec`: los campos se rellenan solos al elegir
+            personaje, pero siguen siendo editables a mano. */}
+        <FiltersPanel
+          onSearch={handleSearch}
+          searching={loading}
+          preselectedEncounterId={preselection.encounterId}
+          preselectedDifficultyId={preselection.difficultyId}
+          preselectedClassName={preselection.className}
+          preselectedSpecName={preselection.specName}
+          onLoadEncounters={setAvailableEncounters}
+        />
       </div>
 
       {loading && (
