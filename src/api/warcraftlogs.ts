@@ -1291,3 +1291,65 @@ export async function fetchArgusEvents(params: FetchArgusEventsParams): Promise<
     events: { casts, buffs, summons },
   };
 }
+
+// ── CombatantInfo de un pull completo ────────────────────────────────────────
+
+export interface FightCombatantParams {
+  code: string;
+  fightID: number;
+}
+
+export interface FightActor {
+  id: number;
+  name: string;
+  server: string | null;
+  /** Clase del actor ("DeathKnight"), tal y como la reporta masterData. */
+  subType: string | null;
+}
+
+export interface FightCombatantInfo {
+  actors: FightActor[];
+  /** Un evento CombatantInfo por jugador del pull, con `sourceID` para cruzarlos. */
+  combatants: any[];
+}
+
+/**
+ * Baja el `CombatantInfo` de **todos** los jugadores de un pull en una sola
+ * consulta. Es el evento que lleva las estadísticas (crítico, celeridad,
+ * maestría, versatilidad…) y el `setID` de cada pieza, cosas que el ranking no
+ * devuelve.
+ *
+ * Pedirlo sin `sourceID` cuesta lo mismo que pedir el de un solo jugador y
+ * devuelve los ~20 del raid, así que un análisis del Top 20 necesita una
+ * consulta por *pull*, no por jugador. `masterData.actors` viene en la misma
+ * llamada porque hace falta para resolver nombre+reino → `sourceID`.
+ *
+ * Es genérico a propósito: no filtra por clase ni spec.
+ */
+export async function fetchFightCombatantInfo(
+  params: FightCombatantParams,
+): Promise<FightCombatantInfo> {
+  const data = await gql<{
+    reportData: {
+      report: {
+        masterData: { actors: FightActor[] | null } | null;
+        events: { data: any[] | null } | null;
+      } | null;
+    };
+  }>(`
+    query GetFightCombatantInfo($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          masterData { actors(type: "Player") { id name server subType } }
+          events(fightIDs: [$fightID], dataType: CombatantInfo) { data }
+        }
+      }
+    }
+  `, { code: params.code, fightID: params.fightID });
+
+  const report = data?.reportData?.report;
+  return {
+    actors: report?.masterData?.actors ?? [],
+    combatants: report?.events?.data ?? [],
+  };
+}
