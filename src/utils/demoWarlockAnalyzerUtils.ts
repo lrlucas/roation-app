@@ -74,6 +74,16 @@ const EMPTY: DemoMetrics = {
   argus_demons_summoned: 0,
 };
 
+/**
+ * Streams que realmente necesita el análisis de la ventana de Argus: Casts para
+ * contar hechizos, Buffs para delimitar la ventana y Summons para los demonios.
+ *
+ * Es un subconjunto de `CombinedEvents`, así que acepta tanto el fetch completo
+ * (`fetchPlayerEvents`) como el liviano (`fetchArgusEvents`), que no baja
+ * Debuffs ni DamageDone para no multiplicar el coste por 20 parses.
+ */
+export type ArgusSourceEvents = Pick<CombinedEvents, 'casts' | 'buffs' | 'summons'>;
+
 /** Desglose de demonios invocados dentro de una ventana de Dominion of Argus. */
 export interface ArgusWindowDemons {
   wildImps: number;
@@ -99,6 +109,13 @@ export interface ArgusWindow {
   handOfGuldan: number;
   implosion: number;
   callDreadstalkers: number;
+  /** Demonbolt: el gasto de Demonic Core dentro de la ventana. */
+  demonbolt: number;
+  /** Relleno sin recurso. Infernal Bolt reemplaza a Shadow Bolt con Diabolist. */
+  shadowBolt: number;
+  infernalBolt: number;
+  /** Summon Demonic Tyrant casteado dentro de la ventana (solapar es lo ideal). */
+  tyrant: number;
   demons: ArgusWindowDemons;
 }
 
@@ -120,7 +137,7 @@ function classifySummon(abilityGameID: number): keyof Omit<ArgusWindowDemons, 't
  * por muerte. Un warlock sin la Apex simplemente no tiene el buff → array vacío.
  */
 export function analyzeArgusWindows(
-  events: CombinedEvents,
+  events: ArgusSourceEvents,
   fightStartTime: number,
   fightEndTime: number,
 ): ArgusWindow[] {
@@ -172,8 +189,12 @@ export function analyzeArgusWindows(
       durationMs: Math.max(0, r.end - r.start),
       truncated: r.truncated,
       handOfGuldan: countCasts(DEMO_SPELL_IDS.hand_of_guldan),
-      implosion: countCasts(DEMO_SPELL_IDS.implosion),
       callDreadstalkers: countCasts(DEMO_SPELL_IDS.call_dreadstalkers),
+      implosion: countCasts(DEMO_SPELL_IDS.implosion),
+      demonbolt: countCasts(DEMO_SPELL_IDS.demonbolt),
+      shadowBolt: countCasts(DEMO_SPELL_IDS.shadow_bolt),
+      infernalBolt: countCasts(DEMO_SPELL_IDS.infernal_bolt),
+      tyrant: countCasts(DEMO_SPELL_IDS.summon_demonic_tyrant),
       demons,
     };
   });

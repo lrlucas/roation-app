@@ -27,6 +27,8 @@ export interface CombinedEvents {
   meleeHits: any[];
   resources?: any[];
   summons?: any[];
+  /** Eventos de curación (heal/absorbed). Solo presentes en specs de healer. */
+  heals?: any[];
 }
 
 // IDs verified against live Midnight logs (WCL) and WoWAnalyzer's spell lists

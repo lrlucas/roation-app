@@ -162,6 +162,7 @@ export const demonologyWarlockModule: SpecModule = {
   className: 'Warlock',
   specName: 'Demonology',
   cacheSpec: 'Demonology',
+  role: 'dps',
   // Demo's metrics use casts/buffs/resources/summons only — no enemy debuffs or
   // pet-targeted buffs to fetch.
   debuffIds: [],

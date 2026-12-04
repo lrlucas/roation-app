@@ -1,6 +1,6 @@
 // Spec registry — single source of truth for which class/spec combos are
 // supported. Add a spec by implementing a SpecModule and registering it here.
-import type { SpecModule } from './types';
+import type { SpecModule, SpecRole } from './types';
 import { unholyDkModule } from './unholy-dk';
 import { demonologyWarlockModule } from './demonology-warlock';
 
@@ -29,4 +29,14 @@ export function isSupportedSpec(
   return getSpecModule(className, specName) !== null;
 }
 
-export type { SpecModule, SpecMetrics } from './types';
+/** Rol de un spec, con 'dps' como valor por defecto para módulos que no lo declaran. */
+export function getSpecRole(specModule: SpecModule | null | undefined): SpecRole {
+  return specModule?.role ?? 'dps';
+}
+
+/** Métrica de ranking de WCL que corresponde a un rol. */
+export function rankingMetricForRole(role: SpecRole): 'dps' | 'hps' {
+  return role === 'healer' ? 'hps' : 'dps';
+}
+
+export type { SpecModule, SpecMetrics, SpecRole } from './types';

@@ -34,6 +34,7 @@ export const unholyDkModule: SpecModule = {
   className: 'DeathKnight',
   specName: 'Unholy',
   cacheSpec: 'Unholy',
+  role: 'dps',
   debuffIds: [SPELL_IDS.virulent_plague, SPELL_IDS.dread_plague],
   petBuffIds: [COMMANDER_OF_THE_DEAD_BUFF],
   metricKeys: [...UNHOLY_DK_METRIC_KEYS, ...OUTPUT_METRIC_KEYS],

@@ -5,6 +5,10 @@ import type { CombinedEvents } from '../utils/unholyDkAnalyzerUtils';
 
 export type SpecMetrics = Record<string, number>;
 
+/** Rol del spec. Gobierna la métrica de ranking del Top 20 (dps/hps), qué
+ *  eventos se piden a WCL y las unidades de rendimiento que muestra el UI. */
+export type SpecRole = 'dps' | 'healer';
+
 /** Aggregate stats per metric (computed from the Top 20). */
 export interface MetricAggregate {
   avg: number;
@@ -37,6 +41,9 @@ export interface SpecModule {
   specName: string;
   /** Value stored in / queried from the Firestore cache `meta.spec`. */
   cacheSpec: string;
+
+  /** Rol del spec. Omitirlo equivale a 'dps' (comportamiento previo). */
+  role?: SpecRole;
 
   /** Enemy debuff ids to filter server-side in the events fetch (DoTs on the
    *  boss). Combined with the player sourceID client-side. */
