@@ -419,8 +419,13 @@ export default function CharacterAnalysisView() {
         </div>
       )}
 
-      {comparison && ownBuildNamed && !specMismatch && (
-        <StatComparisonPanel result={comparison} ownName={ownBuildNamed.name} />
+      {comparison && ownBuildNamed && result && !specMismatch && (
+        <StatComparisonPanel
+          result={comparison}
+          ownName={ownBuildNamed.name}
+          own={ownBuildNamed}
+          top={result.builds}
+        />
       )}
 
       {result && <CharacterAnalysisPanel result={result} />}

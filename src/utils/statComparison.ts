@@ -47,8 +47,16 @@ function statValue(stats: CharacterStats | null, key: ComparableKey): number | n
   return stats[key] ?? null;
 }
 
+/**
+ * Mismo parse: mismo informe, mismo pull y mismo nombre. Sirve para sacar al
+ * propio personaje de la referencia cuando ya está dentro del Top N.
+ */
+export function isSameBuild(a: CharacterBuild, b: CharacterBuild): boolean {
+  return a.reportCode === b.reportCode && a.fightID === b.fightID && a.name === b.name;
+}
+
 /** Percentil de tipo «nearest rank» sobre valores ya ordenados. */
-function quantile(sorted: number[], q: number): number {
+export function quantile(sorted: number[], q: number): number {
   if (sorted.length === 0) return 0;
   if (sorted.length === 1) return sorted[0];
   const pos = (sorted.length - 1) * q;
@@ -173,7 +181,7 @@ function compareOne(
 }
 
 /** Reparto de secundarias de una build, en % sobre el total. */
-function secondaryShares(stats: CharacterStats | null): Record<SecondaryKey, number> | null {
+export function secondaryShares(stats: CharacterStats | null): Record<SecondaryKey, number> | null {
   if (!stats) return null;
   const values = SECONDARY_KEYS.map(k => stats[k] ?? 0);
   const total = values.reduce((a, b) => a + b, 0);
@@ -196,8 +204,7 @@ export function compareAgainstTop(
   // Si el parse propio está en el Top N hay que sacarlo de la referencia: si no,
   // el personaje entra en su propia mediana y además nunca podría quedar «por
   // encima del máximo», porque el máximo sería él mismo.
-  const isSelf = (b: CharacterBuild) =>
-    b.reportCode === own.reportCode && b.fightID === own.fightID && b.name === own.name;
+  const isSelf = (b: CharacterBuild) => isSameBuild(b, own);
   const selfExcluded = top.some(isSelf);
 
   const withStats = top.filter(b => b.stats !== null && !isSelf(b));

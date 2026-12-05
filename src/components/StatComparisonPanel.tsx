@@ -2,7 +2,14 @@
  * Comparación de las estadísticas del personaje propio contra el Top N.
  * Solo pinta: todo el cálculo está en `utils/statComparison`.
  */
-import React from 'react';
+import React, { useMemo, useState } from 'react';
+import type { CharacterBuild } from '../utils/characterBuild';
+import { adviseForStat } from '../utils/statSourceAdvisor';
+import type { StatAdvice, StatSource } from '../utils/statSourceAdvisor';
+import type { SecondaryKey } from '../utils/statComparison';
+import { useItemIndex } from '../hooks/useItemIndex';
+import { ItemChip } from './ItemChip';
+import type { ItemIndex } from '../hooks/useItemIndex';
 import type {
   StatComparisonResult,
   StatComparison,
@@ -141,14 +148,253 @@ function ShareRow({ s }: { s: ShareComparison }) {
   );
 }
 
+const BTN: React.CSSProperties = {
+  background: 'transparent',
+  border: '1px solid #334155',
+  borderRadius: 6,
+  padding: '4px 9px',
+  fontSize: 11.5,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+const PILL: React.CSSProperties = {
+  display: 'inline-block',
+  padding: '1px 7px',
+  borderRadius: 999,
+  fontSize: 10.5,
+  letterSpacing: '0.03em',
+  textTransform: 'uppercase',
+};
+
+/** Las gemas y los encantamientos se cambian en una tarde; el equipo no. */
+const KIND_ORDER: StatSource['kind'][] = ['gem', 'enchant', 'gear'];
+
+const KIND_TITLE: Record<StatSource['kind'], string> = {
+  gem: 'Gemas',
+  enchant: 'Encantamientos',
+  gear: 'Piezas de equipo',
+};
+
+const KIND_HINT: Record<StatSource['kind'], string> = {
+  gem: 'Lo más barato de cambiar y donde más se nota el reparto.',
+  enchant: 'Barato también, y suele ser lo que se olvida.',
+  gear: 'Lo caro: depende de lo que te caiga.',
+};
+
+/** Qué llevas tú ahora en ese hueco, en una línea. */
+function currentLabel(s: StatSource, items: ItemIndex): string {
+  if (s.kind === 'gem') return `llevas ${s.ownCount}`;
+  if (s.kind === 'enchant') {
+    return s.currentId === null ? 'ahora: sin encantar' : `ahora: #${s.currentId}`;
+  }
+  if (s.currentId === null) return 'ahora: slot vacío';
+  // El nombre puede no venir del ranking (nadie del grupo lleva esa pieza);
+  // en ese caso lo resuelve la API y, si tampoco, se cae al id.
+  const name = s.currentName ?? items[s.currentId]?.name ?? `#${s.currentId}`;
+  return `ahora: ${name}`;
+}
+
+function SourceRow({ s, items }: { s: StatSource; items: ItemIndex }) {
+  const measured = s.liftPts !== null;
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: 10,
+        flexWrap: 'wrap',
+        padding: '8px 0',
+        borderBottom: '1px solid #1c2233',
+        fontSize: 12.5,
+      }}
+    >
+      <div style={{ minWidth: 104, color: DIM, fontSize: 11.5 }}>
+        {s.slotName ?? 'Engarces'}
+      </div>
+
+      <div style={{ minWidth: 230, display: 'flex', alignItems: 'center', gap: 8 }}>
+        {s.kind === 'enchant' ? (
+          <span style={{ color: '#e2e8f0' }}>Encantamiento #{s.suggestedId}</span>
+        ) : (
+          <ItemChip
+            id={s.suggestedId}
+            name={s.suggestedName}
+            items={items}
+            size={18}
+            color="#e2e8f0"
+          />
+        )}
+      </div>
+
+      <div style={{ color: DIM, minWidth: 150 }}>
+        {s.kind === 'gem'
+          ? `${currentLabel(s, items)}, el grupo ${s.topCount} de mediana`
+          : currentLabel(s, items)}
+      </div>
+
+      <div style={{ color: DIM, minWidth: 110 }}>
+        {s.users}/{s.groupWith + s.groupWithout} ({s.usersPct}%)
+      </div>
+
+      {measured ? (
+        <div style={{ color: OK, fontWeight: 600, minWidth: 150 }}>
+          {s.liftPts! > 0 ? '+' : ''}
+          {s.liftPts} pts
+          <span style={{ color: DIM, fontWeight: 400 }}>
+            {' '}
+            ≈ {s.liftRating! > 0 ? '+' : ''}
+            {s.liftRating!.toLocaleString()} rating
+          </span>
+        </div>
+      ) : (
+        <div style={{ minWidth: 150 }}>
+          <span style={{ ...PILL, backgroundColor: '#1e293b', color: '#94a3b8' }}>
+            solo consenso
+          </span>
+        </div>
+      )}
+
+      {s.sideEffects.length > 0 && (
+        <div style={{ color: WARN, fontSize: 11.5 }}>
+          a cambio:{' '}
+          {s.sideEffects
+            .map(e => `${e.liftPts > 0 ? '+' : ''}${e.liftPts} ${e.label.toLowerCase()}`)
+            .join(', ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Resultado de la revisión de una secundaria: el hueco hasta la mediana y qué
+ * del equipo del grupo lo movería.
+ */
+function AdvicePanel({ advice }: { advice: StatAdvice }) {
+  // Nombre e icono de lo que se sugiere. Los encantamientos no son objetos, así
+  // que `gameData.item` no los resuelve y se quedan en el id.
+  const ids = useMemo(
+    () =>
+      advice.sources
+        .filter(s => s.kind !== 'enchant')
+        .flatMap(s => (s.kind === 'gear' && s.currentId !== null ? [s.suggestedId, s.currentId] : [s.suggestedId])),
+    [advice],
+  );
+  const { items } = useItemIndex(ids);
+
+  const grouped = KIND_ORDER.map(kind => ({
+    kind,
+    list: advice.sources.filter(s => s.kind === kind),
+  })).filter(g => g.list.length > 0);
+
+  const weak = advice.coveragePct < 30;
+
+  return (
+    <div
+      style={{
+        backgroundColor: '#0f141f',
+        borderLeft: `3px solid ${ACCENT}`,
+        padding: '16px 18px',
+        margin: '2px 0 10px',
+      }}
+    >
+      <div style={{ color: '#e2e8f0', fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>
+        Qué del Top {advice.sample} movería tu {advice.label.toLowerCase()}
+      </div>
+
+      <p style={{ ...SUB, margin: '0 0 14px' }}>
+        {advice.onTarget ? (
+          <>
+            Tu reparto de {advice.label.toLowerCase()} ya está en la mediana del grupo, así que no
+            hay nada que arreglar aquí. Abajo, lo que lo movería de todas formas.
+          </>
+        ) : (
+          <>
+            Hasta la mediana del grupo te{' '}
+            {advice.gapPts > 0 ? 'faltan' : 'sobran'}{' '}
+            <strong style={{ color: '#e2e8f0' }}>{Math.abs(advice.gapPts)} puntos</strong> de
+            reparto, unos{' '}
+            <strong style={{ color: '#e2e8f0' }}>
+              {Math.abs(advice.gapRating).toLocaleString()}
+            </strong>{' '}
+            de rating con tu equipo actual.
+          </>
+        )}
+        <br />
+        WarcraftLogs no publica las stats de cada objeto, así que esto no sale de una tabla: se
+        deduce comparando a los que llevan cada cosa con los que no. Es correlación dentro de este
+        grupo de {advice.sample}, no el presupuesto real de la pieza.
+      </p>
+
+      {advice.sources.length === 0 ? (
+        <div style={{ color: DIM, fontSize: 12.5 }}>
+          Nada del equipo del grupo explica la diferencia: o no hay bastantes que coincidan en una
+          misma pieza como para medir, o la diferencia no viene del equipo sino del ilvl.
+        </div>
+      ) : (
+        <>
+          {!advice.onTarget && (
+            <div
+              style={{
+                fontSize: 12.5,
+                color: weak ? WARN : OK,
+                marginBottom: 12,
+              }}
+            >
+              {weak
+                ? `Lo medible solo cubre un ${advice.coveragePct}% del hueco. El resto probablemente es ilvl, o piezas que nadie más del grupo lleva.`
+                : `Aplicando lo mejor de cada hueco cubrirías alrededor del ${advice.coveragePct}% de lo que te ${advice.gapPts > 0 ? 'falta' : 'sobra'}.`}
+            </div>
+          )}
+
+          {grouped.map(g => (
+            <div key={g.kind} style={{ marginBottom: 14 }}>
+              <div style={{ color: ACCENT, fontSize: 11.5, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                {KIND_TITLE[g.kind]}
+              </div>
+              <div style={{ color: DIM, fontSize: 11.5, marginBottom: 2 }}>{KIND_HINT[g.kind]}</div>
+              {g.list.map(s => (
+                <SourceRow key={s.id} s={s} items={items} />
+              ))}
+            </div>
+          ))}
+
+          <div style={{ color: DIM, fontSize: 11.5, lineHeight: 1.6 }}>
+            «pts» son puntos del reparto de secundarias; el rating es esa misma diferencia aplicada
+            a tu total actual, que un cambio de equipo reparte, no aumenta. «Solo consenso» quiere
+            decir que casi todo el grupo coincide y no queda con quién contrastar: se avisa porque
+            ser la excepción importa, pero la ganancia no se puede estimar.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function StatComparisonPanel({
   result,
   ownName,
+  own,
+  top,
 }: {
   result: StatComparisonResult;
   ownName: string;
+  own: CharacterBuild;
+  top: CharacterBuild[];
 }) {
   const { itemLevel, stats, shares, outOfRange, skewedShares } = result;
+
+  /**
+   * Qué fila tiene abierta la revisión de equipo. Se calcula solo la abierta:
+   * la atribución recorre los 18 slots y todas las gemas del grupo por cada
+   * secundaria, y no tiene sentido pagarlo por las cuatro si solo se mira una.
+   */
+  const [openStat, setOpenStat] = useState<SecondaryKey | null>(null);
+  const advice = useMemo(
+    () => (openStat ? adviseForStat(own, top, openStat) : null),
+    [openStat, own, top],
+  );
 
   const ilvlBelow = itemLevel?.position === 'below';
 
@@ -270,34 +516,74 @@ export default function StatComparisonPanel({
             <th style={{ ...TH, textAlign: 'center' }}>Posición</th>
             <th style={TH}>Dif.</th>
             <th style={{ ...TH, textAlign: 'left' }}>Lectura</th>
+            <th style={{ ...TH, textAlign: 'center' }}>Equipo</th>
           </tr>
         </thead>
         <tbody>
-          {stats.map(c => (
-            <tr key={c.key}>
-              <td style={{ ...TD, textAlign: 'left', color: '#e2e8f0' }}>{c.label}</td>
-              <td style={{ ...TD, color: positionColor(c), fontWeight: 600 }}>
-                {c.own === null ? '—' : c.own.toLocaleString()}
-              </td>
-              <td style={TD}>{c.top.median.toLocaleString()}</td>
-              <td style={{ ...TD, color: DIM, fontSize: 12 }}>
-                {c.top.min.toLocaleString()}–{c.top.max.toLocaleString()}
-              </td>
-              <td style={{ ...TD, width: 150 }}>
-                <RangeBar c={c} />
-              </td>
-              <td style={{ ...TD, color: c.diff === null ? DIM : c.diff < 0 ? BAD : OK }}>
-                {c.diff === null
-                  ? '—'
-                  : `${c.diff > 0 ? '+' : ''}${c.diff.toLocaleString()}${
-                      c.diffPct !== null ? ` (${c.diffPct > 0 ? '+' : ''}${c.diffPct}%)` : ''
-                    }`}
-              </td>
-              <td style={{ ...TD, textAlign: 'left', color: positionColor(c), fontSize: 12 }}>
-                {positionText(c)}
-              </td>
-            </tr>
-          ))}
+          {stats.map(c => {
+            const secondaryKey = c.secondary ? (c.key as SecondaryKey) : null;
+            const open = secondaryKey !== null && openStat === secondaryKey;
+            return (
+              <React.Fragment key={c.key}>
+                <tr>
+                  <td style={{ ...TD, textAlign: 'left', color: '#e2e8f0' }}>{c.label}</td>
+                  <td style={{ ...TD, color: positionColor(c), fontWeight: 600 }}>
+                    {c.own === null ? '—' : c.own.toLocaleString()}
+                  </td>
+                  <td style={TD}>{c.top.median.toLocaleString()}</td>
+                  <td style={{ ...TD, color: DIM, fontSize: 12 }}>
+                    {c.top.min.toLocaleString()}–{c.top.max.toLocaleString()}
+                  </td>
+                  <td style={{ ...TD, width: 150 }}>
+                    <RangeBar c={c} />
+                  </td>
+                  <td style={{ ...TD, color: c.diff === null ? DIM : c.diff < 0 ? BAD : OK }}>
+                    {c.diff === null
+                      ? '—'
+                      : `${c.diff > 0 ? '+' : ''}${c.diff.toLocaleString()}${
+                          c.diffPct !== null ? ` (${c.diffPct > 0 ? '+' : ''}${c.diffPct}%)` : ''
+                        }`}
+                  </td>
+                  <td style={{ ...TD, textAlign: 'left', color: positionColor(c), fontSize: 12 }}>
+                    {positionText(c)}
+                  </td>
+                  <td style={{ ...TD, textAlign: 'center' }}>
+                    {secondaryKey === null ? (
+                      <span style={{ color: DIM }}>—</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setOpenStat(open ? null : secondaryKey)}
+                        title={`Revisar qué equipo del Top ${result.sample} podría acercar tu ${c.label.toLowerCase()} a la mediana del grupo`}
+                        style={{
+                          ...BTN,
+                          borderColor: open ? ACCENT : '#334155',
+                          color: open ? ACCENT : '#94a3b8',
+                        }}
+                      >
+                        {open ? 'Ocultar' : 'Revisar equipo'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {open && advice && (
+                  <tr>
+                    <td colSpan={8} style={{ padding: 0, borderBottom: '1px solid #1c2233' }}>
+                      <AdvicePanel advice={advice} />
+                    </td>
+                  </tr>
+                )}
+                {open && !advice && (
+                  <tr>
+                    <td colSpan={8} style={{ ...TD, textAlign: 'left', color: DIM }}>
+                      No hay datos suficientes del Top {result.sample} para atribuir esta
+                      estadística a ninguna pieza.
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            );
+          })}
         </tbody>
       </table>
 
