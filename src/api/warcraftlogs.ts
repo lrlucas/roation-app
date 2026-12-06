@@ -1409,3 +1409,115 @@ export async function fetchItems(ids: number[]): Promise<Record<number, GameItem
   }
   return out;
 }
+
+// ── Eventos de rotación (casts y auras de un jugador en un pull) ─────────────
+
+export interface RotationEvent {
+  /** Milisegundos desde el inicio del pull. */
+  at: number;
+  /** Nombre de la habilidad, ya resuelto con `masterData.abilities`. */
+  name: string;
+  /** `cast`, o el tipo de evento de aura (`applybuff`, `removebuff`…). */
+  type: string;
+}
+
+export interface RotationEvents {
+  fightDurationMs: number;
+  casts: RotationEvent[];
+  auras: RotationEvent[];
+}
+
+export interface RotationEventsParams {
+  code: string;
+  fightID: number;
+  /** Nombre del jugador tal y como aparece en el log. */
+  playerName: string;
+  /** Auras que interesan; el resto no se pide. */
+  auraNames: string[];
+}
+
+/** Escapa un literal para una `filterExpression` de WCL. */
+function quote(value: string): string {
+  const BACKSLASH = String.fromCharCode(92);
+  const escaped = value
+    .split(BACKSLASH)
+    .join(BACKSLASH + BACKSLASH)
+    .split("'")
+    .join(BACKSLASH + "'");
+  return "'" + escaped + "'";
+}
+
+/**
+ * Trae los casts de un jugador y las auras que se le piden, en **una** consulta.
+ *
+ * Se filtra en el servidor con `filterExpression` por dos motivos: sin filtro un
+ * pull de 4 minutos devuelve >10.000 eventos de aura de todo el raid y la API
+ * empieza a paginar (`nextPageTimestamp`), y además bajar eso 20 veces sería
+ * absurdo cuando solo interesan tres o cuatro auras. Filtrado se queda en ~300
+ * casts y ~400 auras por jugador, que entran de sobra en una página.
+ *
+ * El filtro va por **nombre** y no por id porque los ids hay que resolverlos
+ * antes con otra consulta, y porque así el mismo código vale para cualquier
+ * spec sin una tabla de ids que mantener cada parche.
+ */
+export async function fetchRotationEvents(
+  params: RotationEventsParams,
+): Promise<RotationEvents> {
+  const who = quote(params.playerName);
+  const auraList = params.auraNames.map(quote).join(', ');
+
+  const data = await gql<{
+    reportData: {
+      report: {
+        masterData: { abilities: { gameID: number; name: string }[] | null } | null;
+        fights: { startTime: number; endTime: number }[] | null;
+        casts: { data: any[] | null } | null;
+        auras: { data: any[] | null } | null;
+      } | null;
+    };
+  }>(`
+    query GetRotationEvents($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          masterData { abilities { gameID name } }
+          fights(fightIDs: [$fightID]) { startTime endTime }
+          casts: events(
+            fightIDs: [$fightID]
+            dataType: Casts
+            limit: 5000
+            filterExpression: "source.name = ${who}"
+          ) { data }
+          auras: events(
+            fightIDs: [$fightID]
+            dataType: Buffs
+            limit: 5000
+            filterExpression: "target.name = ${who} and ability.name in (${auraList})"
+          ) { data }
+        }
+      }
+    }
+  `, { code: params.code, fightID: params.fightID });
+
+  const report = data?.reportData?.report;
+  const fight = report?.fights?.[0];
+  const t0 = fight?.startTime ?? 0;
+
+  const names = new Map<number, string>(
+    (report?.masterData?.abilities ?? []).map(a => [a.gameID, a.name]),
+  );
+  const nameOf = (id: unknown) =>
+    names.get(Number(id)) ?? `#${id}`;
+
+  const map = (rows: any[] | null | undefined, fallbackType: string): RotationEvent[] =>
+    (rows ?? []).map(e => ({
+      at: Number(e.timestamp) - t0,
+      name: nameOf(e.abilityGameID),
+      type: typeof e.type === 'string' ? e.type : fallbackType,
+    }));
+
+  return {
+    fightDurationMs: fight ? fight.endTime - fight.startTime : 0,
+    casts: map(report?.casts?.data, 'cast'),
+    auras: map(report?.auras?.data, 'applybuff'),
+  };
+}

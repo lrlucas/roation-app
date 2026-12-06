@@ -12,7 +12,6 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import FiltersPanel from './FiltersPanel';
-import CharacterAnalysisPanel from './CharacterAnalysisPanel';
 import { ReportInputCard, FightsList, FightPlayersList } from './ReportPicker';
 import { useReportPicker } from '../hooks/useReportPicker';
 import type { FilterState, ReportFight } from '../types/warcraftlogs';
@@ -29,9 +28,25 @@ import type { CharacterBuild } from '../utils/characterBuild';
 import StatComparisonPanel from './StatComparisonPanel';
 import { compareAgainstTop } from '../utils/statComparison';
 import { readCache, writeCache } from '../utils/firestoreCache';
+import RotationPanel from './RotationPanel';
+import { profileFor } from '../data/rotationProfiles';
+import {
+  analyzeTopRotation,
+  analyzeOwnRotation,
+  rebuildAggregate,
+  rotationCacheId,
+} from '../utils/rotationAnalysis';
+import type { RotationAnalysisResult } from '../utils/rotationAnalysis';
+import { compareRotation } from '../utils/rotationWindows';
+import type { RotationRun } from '../utils/rotationWindows';
 
 /** Colección de Firestore con los análisis ya calculados. */
 const CACHE_COLLECTION = 'character_analysis_cache';
+/** Los resúmenes de rotación van aparte: se calculan y caducan por su cuenta. */
+const ROTATION_COLLECTION = 'rotation_analysis_cache';
+
+/** Progreso de una fase lenta: cuántas consultas van de cuántas. */
+type Progress = { done: number; total: number } | null;
 /** El equipo de un parse ya subido no cambia; 7 días es de sobra. */
 const CACHE_TTL_DAYS = 7;
 
@@ -116,7 +131,7 @@ export default function CharacterAnalysisView() {
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<Progress>(null);
 
   // ── Personaje propio ──────────────────────────────────────────────────────
   const picker = useReportPicker();
@@ -197,6 +212,106 @@ export default function CharacterAnalysisView() {
   const comparison = useMemo(
     () => (ownBuildNamed && result ? compareAgainstTop(ownBuildNamed, result.builds) : null),
     [ownBuildNamed, result],
+  );
+
+  // ── Rotación ───────────────────────────────────────────────────────────────
+
+  /**
+   * Perfil de rotación de la spec analizada. Solo hay perfil de las specs que
+   * se han modelado; para el resto la tarjeta lo dice en vez de inventarse una
+   * ventana que no existe.
+   */
+  const rotationProfile = useMemo(
+    () => (result ? profileFor(result.meta.className, result.meta.specName) : null),
+    [result],
+  );
+
+  const [rotation, setRotation] = useState<RotationAnalysisResult | null>(null);
+  const [rotationLoading, setRotationLoading] = useState(false);
+  const [rotationProgress, setRotationProgress] = useState<Progress>(null);
+  const [rotationError, setRotationError] = useState<string | null>(null);
+  /** Se incrementa al pulsar «Reintentar», para relanzar el efecto. */
+  const [rotationAttempt, setRotationAttempt] = useState(0);
+
+  /**
+   * La rotación se lanza sola en cuanto hay Top 20, porque sin ella la tarjeta
+   * no enseña nada. Son ~20 consultas más, de ahí la caché aparte: la segunda
+   * vez es instantánea.
+   */
+  useEffect(() => {
+    if (!result || !rotationProfile) {
+      setRotation(null);
+      setRotationError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const profile = rotationProfile;
+    const docId = rotationCacheId(result.meta, profile);
+
+    (async () => {
+      setRotationLoading(true);
+      setRotationError(null);
+      setRotation(null);
+      try {
+        const cached = await readCache<{ runs: RotationRun[] }>(ROTATION_COLLECTION, docId);
+        if (cached?.payload?.runs?.length) {
+          // El agregado se recalcula al leer: así se puede cambiar cómo se
+          // resume sin tener que invalidar lo guardado.
+          if (!cancelled) setRotation(rebuildAggregate(cached.payload.runs, profile));
+          return;
+        }
+
+        const analysis = await analyzeTopRotation({
+          builds: result.builds,
+          profile,
+          onProgress: (done, total) => {
+            if (!cancelled) setRotationProgress({ done, total });
+          },
+        });
+        if (cancelled) return;
+        setRotation(analysis);
+        await writeCache(ROTATION_COLLECTION, docId, { runs: analysis.runs }, CACHE_TTL_DAYS);
+      } catch (err) {
+        if (!cancelled) setRotationError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!cancelled) {
+          setRotationLoading(false);
+          setRotationProgress(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [result, rotationProfile, rotationAttempt]);
+
+  /** La rotación del personaje propio: una sola consulta, no se cachea. */
+  const [ownRun, setOwnRun] = useState<RotationRun | null>(null);
+  useEffect(() => {
+    if (!ownBuild || !rotationProfile) {
+      setOwnRun(null);
+      return;
+    }
+    let cancelled = false;
+    analyzeOwnRotation(ownBuild, rotationProfile)
+      .then(run => {
+        if (!cancelled) setOwnRun(run);
+      })
+      .catch(() => {
+        // Sin eventos del pull propio la tarjeta se queda con la columna del
+        // grupo, que sigue valiendo.
+        if (!cancelled) setOwnRun(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ownBuild, rotationProfile]);
+
+  const rotationComparison = useMemo(
+    () => (ownRun && rotation ? compareRotation(ownRun, rotation.aggregate) : null),
+    [ownRun, rotation],
   );
 
   /**
@@ -429,11 +544,29 @@ export default function CharacterAnalysisView() {
         />
       )}
 
-      {result && (
-        <CharacterAnalysisPanel
-          result={result}
-          startNumber={comparison && !specMismatch ? 2 : 1}
+      {result && rotationProfile && (
+        <RotationPanel
+          cardNumber={comparison && !specMismatch ? 2 : 1}
+          profile={rotationProfile}
+          aggregate={rotation?.aggregate ?? null}
+          runs={rotation?.runs ?? []}
+          comparison={rotationComparison}
+          ownName={ownBuildNamed?.name ?? null}
+          ownRun={specMismatch ? null : ownRun}
+          loading={rotationLoading}
+          progress={rotationProgress}
+          error={rotationError}
+          onRetry={() => setRotationAttempt(n => n + 1)}
         />
+      )}
+
+      {result && !rotationProfile && (
+        <div style={{ ...INTRO, color: '#64748b', fontSize: 13 }}>
+          Todavía no hay perfil de rotación para {result.meta.className} {result.meta.specName}.
+          Un perfil son cuatro listas de nombres (el aura que abre la ventana, los procs que se
+          consumen, los cooldowns de dos tiempos y los golpes a destacar); el motor que los cuenta
+          ya es común a todas las specs.
+        </div>
       )}
 
       {!result && !loading && !error && (
