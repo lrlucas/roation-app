@@ -9,6 +9,7 @@ import type { StatAdvice, StatSource } from '../utils/statSourceAdvisor';
 import type { SecondaryKey } from '../utils/statComparison';
 import { useItemIndex } from '../hooks/useItemIndex';
 import { ItemChip } from './ItemChip';
+import { CardNumber } from './CardNumber';
 import type { ItemIndex } from '../hooks/useItemIndex';
 import type {
   StatComparisonResult,
@@ -377,11 +378,14 @@ export default function StatComparisonPanel({
   ownName,
   own,
   top,
+  cardNumber,
 }: {
   result: StatComparisonResult;
   ownName: string;
   own: CharacterBuild;
   top: CharacterBuild[];
+  /** Posición de esta tarjeta en la pantalla. */
+  cardNumber: number;
 }) {
   const { itemLevel, stats, shares, outOfRange, skewedShares } = result;
 
@@ -400,7 +404,10 @@ export default function StatComparisonPanel({
 
   return (
     <div style={{ ...CARD, borderColor: '#2563eb' }}>
-      <h2 style={H2}>{ownName} frente al Top {result.sample}</h2>
+      <h2 style={H2}>
+        <CardNumber n={cardNumber} />
+        {ownName} frente al Top {result.sample}
+      </h2>
       <p style={SUB}>
         Comparación contra los {result.sample} parses del ranking que traen estadísticas. La
         referencia sale solo de ese grupo: no se asume ninguna prioridad de spec.

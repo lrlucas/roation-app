@@ -4,6 +4,7 @@
  * sirve igual para cualquiera que se añada después.
  */
 import React, { useMemo, useState } from 'react';
+import { CardNumber, cardCounter } from './CardNumber';
 import type { CharacterAnalysisResult } from '../utils/characterAnalysis';
 import type { CharacterBuild, GearPiece, Distribution } from '../utils/characterBuild';
 import { useItemIndex } from '../hooks/useItemIndex';
@@ -271,7 +272,14 @@ function GearDetail({ build, items }: { build: CharacterBuild; items: ItemIndex 
   );
 }
 
-export default function CharacterAnalysisPanel({ result }: { result: CharacterAnalysisResult }) {
+export default function CharacterAnalysisPanel({
+  result,
+  startNumber = 1,
+}: {
+  result: CharacterAnalysisResult;
+  /** Primer número de tarjeta; lo decide quien pinta, que sabe qué va encima. */
+  startNumber?: number;
+}) {
   const [expanded, setExpanded] = useState<number | null>(null);
   const { meta, builds, summary } = result;
   const metricLabel = meta.metric.toUpperCase();
@@ -291,11 +299,22 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
   );
   const { items: gemItems } = useItemIndex(gemIds);
 
+  // Los números se reparten aquí y no en el JSX para que el orden sea
+  // explícito: las tarjetas intermedias son condicionales y una que no se
+  // pinta no debe gastar número.
+  const num = cardCounter(startNumber);
+  const nHeader = num.take();
+  const nStats = num.takeIf(summary.stats.length > 0);
+  const nEnchants = num.takeIf(enchantableSlots.length > 0);
+  const nGems = num.takeIf(summary.gems.length > 0);
+  const nTop = num.take();
+
   return (
     <div>
       {/* ── Cabecera ─────────────────────────────────────────────────────── */}
       <div style={CARD}>
         <h2 style={H2}>
+          <CardNumber n={nHeader} />
           {meta.className} {meta.specName} · {meta.encounterName}
         </h2>
         <p style={SUB}>
@@ -346,7 +365,10 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
       {/* ── Estadísticas ─────────────────────────────────────────────────── */}
       {summary.stats.length > 0 && (
         <div style={CARD}>
-          <h2 style={H2}>Estadísticas</h2>
+          <h2 style={H2}>
+            <CardNumber n={nStats as number} />
+            Estadísticas
+          </h2>
           <p style={SUB}>
             Rating bruto al empezar el pull, leído del CombatantInfo. La mediana aguanta mejor que
             la media cuando un parse se sale de madre.
@@ -390,7 +412,10 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
       {/* ── Encantamientos ───────────────────────────────────────────────── */}
       {enchantableSlots.length > 0 && (
         <div style={CARD}>
-          <h2 style={H2}>Encantamientos</h2>
+          <h2 style={H2}>
+            <CardNumber n={nEnchants as number} />
+            Encantamientos
+          </h2>
           <p style={SUB}>
             Qué slots se encantan en este parche se deduce de los propios datos: si nadie del top{' '}
             {meta.analyzed} lleva encantado un slot, no se lista. WarcraftLogs solo devuelve el id
@@ -431,7 +456,10 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
       {/* ── Gemas ────────────────────────────────────────────────────────── */}
       {summary.gems.length > 0 && (
         <div style={CARD}>
-          <h2 style={H2}>Gemas</h2>
+          <h2 style={H2}>
+            <CardNumber n={nGems as number} />
+            Gemas
+          </h2>
           <p style={SUB}>
             Reparto sobre todas las gemas engarzadas del top {meta.analyzed}. Slots que se engarzan:{' '}
             {gemmedSlots.map(s => `${s.slotName} (${s.avgGems})`).join(', ') || '—'}.
@@ -444,7 +472,10 @@ export default function CharacterAnalysisPanel({ result }: { result: CharacterAn
 
       {/* ── Jugadores ────────────────────────────────────────────────────── */}
       <div style={CARD}>
-        <h2 style={H2}>Top {meta.analyzed}</h2>
+        <h2 style={H2}>
+          <CardNumber n={nTop} />
+          Top {meta.analyzed}
+        </h2>
         <p style={SUB}>Pulsa una fila para ver su equipo pieza a pieza.</p>
         <table style={TABLE}>
           <thead>

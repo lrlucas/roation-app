@@ -425,10 +425,16 @@ export default function CharacterAnalysisView() {
           ownName={ownBuildNamed.name}
           own={ownBuildNamed}
           top={result.builds}
+          cardNumber={1}
         />
       )}
 
-      {result && <CharacterAnalysisPanel result={result} />}
+      {result && (
+        <CharacterAnalysisPanel
+          result={result}
+          startNumber={comparison && !specMismatch ? 2 : 1}
+        />
+      )}
 
       {!result && !loading && !error && (
         <div style={{ ...INTRO, color: '#64748b', fontSize: 13 }}>
