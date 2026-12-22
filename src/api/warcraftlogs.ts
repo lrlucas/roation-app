@@ -7,7 +7,7 @@
  * Documentación: https://www.warcraftlogs.com/v2-api-docs/warcraft/
  */
 
-import type { Expansion, Zone, RankingsData } from '../types/warcraftlogs';
+import type { Expansion, Zone, RankingEntry, RankingsData } from '../types/warcraftlogs';
 import { SPELL_IDS, COMMANDER_OF_THE_DEAD_BUFF } from '../utils/unholyDkAnalyzerUtils';
 
 const TOKEN_URL = '/wcl-oauth/token';
@@ -1289,5 +1289,104 @@ export async function fetchArgusEvents(params: FetchArgusEventsParams): Promise<
     actorId: sourceID,
     bossName: fight.name || 'Unknown Boss',
     events: { casts, buffs, summons },
+  };
+}
+
+// ── Stats del personaje al iniciar el combate ─────────────────────────────────
+
+/** Stats de un jugador en el pull. Todo en rating, tal como lo reporta el log. */
+export interface PlayerStats {
+  ilvl: number | null;
+  primary: { name: 'Strength' | 'Agility' | 'Intellect'; value: number };
+  stamina: number;
+  crit: number;
+  haste: number;
+  mastery: number;
+  versatility: number;
+  leech: number;
+  avoidance: number;
+  speed: number;
+}
+
+const SHIRT_SLOT = 3;
+const MAIN_HAND_SLOT = 15;
+const OFF_HAND_SLOT = 16;
+const TABARD_SLOT = 17;
+
+/** ilvl equipado: 16 slots, sin camisa ni tabardo; un arma a dos manos cuenta doble. */
+function equippedItemLevel(gear: any[]): number | null {
+  const level = (slot: number) => (gear[slot]?.id ? Number(gear[slot].itemLevel) || 0 : 0);
+  let total = 0;
+  for (let slot = 0; slot < TABARD_SLOT; slot++) {
+    if (slot !== SHIRT_SLOT) total += level(slot);
+  }
+  if (!level(OFF_HAND_SLOT)) total += level(MAIN_HAND_SLOT);
+  return total > 0 ? total / 16 : null;
+}
+
+/** Firma del equipo, para emparejar un parse con su CombatantInfo. */
+function gearSignature(gear?: { id?: number | string }[]): string {
+  return (gear ?? []).map(item => Number(item?.id) || 0).join(',');
+}
+
+const normalizeRealm = (realm?: string | null) =>
+  (realm ?? '').toLowerCase().replace(/['’\s-]/g, '');
+
+/**
+ * Lee las stats de un parse del ranking desde el evento CombatantInfo, que WoW
+ * registra al empezar el combate (incluye los buffs activos en ese momento:
+ * frasco, comida, buffs de raid…).
+ *
+ * Los parses anónimos no traen nombre real, así que se localizan por su equipo:
+ * requiere que el ranking se haya pedido con `includeCombatantInfo`.
+ */
+export async function fetchPlayerStats(entry: RankingEntry): Promise<PlayerStats> {
+  const { code, fightID } = entry.report;
+  const data = await gql<any>(`
+    query GetPlayerStats($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          masterData { actors(type: "Player") { id name server } }
+          combatantInfo: events(fightIDs: [$fightID], dataType: CombatantInfo, limit: 1000) { data }
+        }
+      }
+    }
+  `, { code, fightID });
+
+  const report = data.reportData?.report;
+  const combatants: any[] = report?.combatantInfo?.data ?? [];
+
+  let info: any;
+  if (entry.hidden) {
+    const signature = gearSignature(entry.gear);
+    info = signature ? combatants.find(c => gearSignature(c.gear) === signature) : undefined;
+  } else {
+    // Puede haber homónimos de otro reino en el mismo reporte.
+    const sameName = (report?.masterData?.actors ?? []).filter((a: any) => a.name === entry.name);
+    const realm = normalizeRealm(entry.server?.name);
+    const sameRealm = sameName.filter((a: any) => normalizeRealm(a.server) === realm);
+    const ids = new Set((sameRealm.length ? sameRealm : sameName).map((a: any) => a.id));
+    info = combatants.find(c => ids.has(c.sourceID));
+  }
+  if (!info || typeof info.mastery !== 'number') throw new Error('El log no incluye sus stats');
+
+  const primaries: PlayerStats['primary'][] = [
+    { name: 'Strength',  value: info.strength  ?? 0 },
+    { name: 'Agility',   value: info.agility   ?? 0 },
+    { name: 'Intellect', value: info.intellect ?? 0 },
+  ];
+
+  return {
+    ilvl: equippedItemLevel(info.gear ?? []),
+    // La stat principal de la spec siempre es, con mucha diferencia, la mayor.
+    primary: primaries.reduce((best, p) => (p.value > best.value ? p : best)),
+    stamina:     info.stamina ?? 0,
+    crit:        info.critSpell ?? 0,
+    haste:       info.hasteSpell ?? 0,
+    mastery:     info.mastery,
+    versatility: info.versatilityDamageDone ?? 0,
+    leech:       info.leech ?? 0,
+    avoidance:   info.avoidance ?? 0,
+    speed:       info.speed ?? 0,
   };
 }
