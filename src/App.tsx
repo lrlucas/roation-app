@@ -18,6 +18,7 @@ import ArgusCounterView from './components/ArgusCounterView';
 import ArgusTop20View from './components/ArgusTop20View';
 import UnholyDkPanel from './components/UnholyDkPanel';
 import CharacterAnalysisView from './components/CharacterAnalysisView';
+import StatsAnalyzerPanel from './components/StatsAnalyzerPanel';
 import { ReportInputCard, FightsList, FightPlayersList } from './components/ReportPicker';
 import { fetchFightPlayers } from './utils/reportPlayers';
 import type { FightPlayer } from './utils/reportPlayers';
@@ -162,7 +163,7 @@ export default function App() {
   const isBurstEnabled = import.meta.env.VITE_FEATURE_BURST === 'true';
   const isAvoidableEnabled = import.meta.env.VITE_FEATURE_AVOIDABLE === 'true';
   const isRecapEnabled = import.meta.env.VITE_FEATURE_RECAP === 'true';
-  const [activeFeature, setActiveFeature] = useState<'rotation' | 'burst' | 'analyzer' | 'avoidable' | 'recap' | 'argus' | 'argusTop20' | 'unholy' | 'charAnalysis'>(isRotationEnabled ? 'rotation' : 'burst');
+  const [activeFeature, setActiveFeature] = useState<'rotation' | 'burst' | 'analyzer' | 'avoidable' | 'recap' | 'argus' | 'argusTop20' | 'unholy' | 'charAnalysis' | 'stats'>(isRotationEnabled ? 'rotation' : 'burst');
   const [selectedEncounterName, setSelectedEncounterName] = useState('');
   const [selectedDifficultyName, setSelectedDifficultyName] = useState('');
   const [searchedFilters, setSearchedFilters] = useState<FilterState | null>(null);
@@ -1312,6 +1313,27 @@ export default function App() {
                   Análisis de personaje
                 </div>
                 <div
+                  onClick={() => { setActiveFeature('stats'); setIsMenuOpen(false); }}
+                  style={{
+                    padding: '10px 12px',
+                    cursor: 'pointer',
+                    borderRadius: '6px',
+                    color: activeFeature === 'stats' ? '#38bdf8' : '#e2e8f0',
+                    backgroundColor: activeFeature === 'stats' ? 'rgba(56, 189, 248, 0.1)' : 'transparent',
+                    transition: 'background-color 0.2s',
+                    fontSize: '14px',
+                    fontWeight: activeFeature === 'stats' ? 600 : 400
+                  }}
+                  onMouseEnter={(e) => {
+                    if (activeFeature !== 'stats') e.currentTarget.style.backgroundColor = '#374151';
+                  }}
+                  onMouseLeave={(e) => {
+                    if (activeFeature !== 'stats') e.currentTarget.style.backgroundColor = 'transparent';
+                  }}
+                >
+                  Analizador de Stats
+                </div>
+                <div
                   onClick={() => { setActiveFeature('analyzer'); setIsMenuOpen(false); }}
                   style={{
                     padding: '10px 12px',
@@ -1352,6 +1374,8 @@ export default function App() {
         <UnholyDkPanel />
       ) : activeFeature === 'charAnalysis' ? (
         <CharacterAnalysisView />
+      ) : activeFeature === 'stats' ? (
+        <StatsAnalyzerPanel />
       ) : (
         <>
       {/* WarcraftLogs Report Import Card (Only in Analizador view) */}

@@ -73,6 +73,8 @@ export interface RankingEntry {
   guild?: { name: string; id: number; faction: number } | null;
   /** Solo presente si se pidió includeCombatantInfo. talentID = id de entrada del árbol, no spell id. */
   talents?: { talentID: number; points: number }[];
+  /** Solo presente si se pidió includeCombatantInfo. Una entrada por slot (id 0 = vacío). */
+  gear?: { id: number | string }[];
 }
 
 export interface RankingsData {
