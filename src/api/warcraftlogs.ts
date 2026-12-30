@@ -1292,6 +1292,236 @@ export async function fetchArgusEvents(params: FetchArgusEventsParams): Promise<
   };
 }
 
+// ── CombatantInfo de un pull completo ────────────────────────────────────────
+
+export interface FightCombatantParams {
+  code: string;
+  fightID: number;
+}
+
+export interface FightActor {
+  id: number;
+  name: string;
+  server: string | null;
+  /** Clase del actor ("DeathKnight"), tal y como la reporta masterData. */
+  subType: string | null;
+}
+
+export interface FightCombatantInfo {
+  actors: FightActor[];
+  /** Un evento CombatantInfo por jugador del pull, con `sourceID` para cruzarlos. */
+  combatants: any[];
+}
+
+/**
+ * Baja el `CombatantInfo` de **todos** los jugadores de un pull en una sola
+ * consulta. Es el evento que lleva las estadísticas (crítico, celeridad,
+ * maestría, versatilidad…) y el `setID` de cada pieza, cosas que el ranking no
+ * devuelve.
+ *
+ * Pedirlo sin `sourceID` cuesta lo mismo que pedir el de un solo jugador y
+ * devuelve los ~20 del raid, así que un análisis del Top 20 necesita una
+ * consulta por *pull*, no por jugador. `masterData.actors` viene en la misma
+ * llamada porque hace falta para resolver nombre+reino → `sourceID`.
+ *
+ * Es genérico a propósito: no filtra por clase ni spec.
+ */
+export async function fetchFightCombatantInfo(
+  params: FightCombatantParams,
+): Promise<FightCombatantInfo> {
+  const data = await gql<{
+    reportData: {
+      report: {
+        masterData: { actors: FightActor[] | null } | null;
+        events: { data: any[] | null } | null;
+      } | null;
+    };
+  }>(`
+    query GetFightCombatantInfo($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          masterData { actors(type: "Player") { id name server subType } }
+          events(fightIDs: [$fightID], dataType: CombatantInfo) { data }
+        }
+      }
+    }
+  `, { code: params.code, fightID: params.fightID });
+
+  const report = data?.reportData?.report;
+  return {
+    actors: report?.masterData?.actors ?? [],
+    combatants: report?.events?.data ?? [],
+  };
+}
+
+// ── Objetos del juego (nombre + icono por id) ────────────────────────────────
+
+export interface GameItem {
+  id: number;
+  name: string;
+  icon: string | null;
+}
+
+/** Memoria de proceso: los ids se repiten muchísimo entre análisis. */
+const _itemCache = new Map<number, GameItem | null>();
+
+/** Ids por consulta. Se usan alias de GraphQL, así que van todos en un viaje. */
+const ITEM_CHUNK = 100;
+
+/**
+ * Resuelve nombre e icono de objetos por id, usando `gameData.item` de la
+ * propia API de WCL — no hace falta Wowhead ni la API de Blizzard.
+ *
+ * Existe porque WCL no es simétrica: el `gear` del ranking trae `name`, pero
+ * las **gemas** solo traen `id` en las dos fuentes, así que sin esto se quedan
+ * en un número. Se piden en lote con alias (`i240890: item(id: 240890)`); un id
+ * desconocido vuelve como `null` sin tumbar el resto de la consulta.
+ *
+ * Los resultados se memorizan en el proceso: pedir las mismas gemas otra vez
+ * no cuesta nada.
+ */
+export async function fetchItems(ids: number[]): Promise<Record<number, GameItem>> {
+  const wanted = [...new Set(ids)].filter(id => Number.isFinite(id) && id > 0);
+  const missing = wanted.filter(id => !_itemCache.has(id));
+
+  for (let i = 0; i < missing.length; i += ITEM_CHUNK) {
+    const chunk = missing.slice(i, i + ITEM_CHUNK);
+    const query = `{ gameData { ${chunk
+      .map(id => `i${id}: item(id: ${id}) { id name icon }`)
+      .join(' ')} } }`;
+
+    try {
+      const data = await gql<{ gameData: Record<string, GameItem | null> }>(query);
+      const game = data?.gameData ?? {};
+      for (const id of chunk) {
+        _itemCache.set(id, game[`i${id}`] ?? null);
+      }
+    } catch {
+      // Un fallo aquí solo deja los objetos sin nombre; no se cachea el fallo
+      // para poder reintentar más adelante.
+    }
+  }
+
+  const out: Record<number, GameItem> = {};
+  for (const id of wanted) {
+    const item = _itemCache.get(id);
+    if (item) out[id] = item;
+  }
+  return out;
+}
+
+// ── Eventos de rotación (casts y auras de un jugador en un pull) ─────────────
+
+export interface RotationEvent {
+  /** Milisegundos desde el inicio del pull. */
+  at: number;
+  /** Nombre de la habilidad, ya resuelto con `masterData.abilities`. */
+  name: string;
+  /** `cast`, o el tipo de evento de aura (`applybuff`, `removebuff`…). */
+  type: string;
+}
+
+export interface RotationEvents {
+  fightDurationMs: number;
+  casts: RotationEvent[];
+  auras: RotationEvent[];
+}
+
+export interface RotationEventsParams {
+  code: string;
+  fightID: number;
+  /** Nombre del jugador tal y como aparece en el log. */
+  playerName: string;
+  /** Auras que interesan; el resto no se pide. */
+  auraNames: string[];
+}
+
+/** Escapa un literal para una `filterExpression` de WCL. */
+function quote(value: string): string {
+  const BACKSLASH = String.fromCharCode(92);
+  const escaped = value
+    .split(BACKSLASH)
+    .join(BACKSLASH + BACKSLASH)
+    .split("'")
+    .join(BACKSLASH + "'");
+  return "'" + escaped + "'";
+}
+
+/**
+ * Trae los casts de un jugador y las auras que se le piden, en **una** consulta.
+ *
+ * Se filtra en el servidor con `filterExpression` por dos motivos: sin filtro un
+ * pull de 4 minutos devuelve >10.000 eventos de aura de todo el raid y la API
+ * empieza a paginar (`nextPageTimestamp`), y además bajar eso 20 veces sería
+ * absurdo cuando solo interesan tres o cuatro auras. Filtrado se queda en ~300
+ * casts y ~400 auras por jugador, que entran de sobra en una página.
+ *
+ * El filtro va por **nombre** y no por id porque los ids hay que resolverlos
+ * antes con otra consulta, y porque así el mismo código vale para cualquier
+ * spec sin una tabla de ids que mantener cada parche.
+ */
+export async function fetchRotationEvents(
+  params: RotationEventsParams,
+): Promise<RotationEvents> {
+  const who = quote(params.playerName);
+  const auraList = params.auraNames.map(quote).join(', ');
+
+  const data = await gql<{
+    reportData: {
+      report: {
+        masterData: { abilities: { gameID: number; name: string }[] | null } | null;
+        fights: { startTime: number; endTime: number }[] | null;
+        casts: { data: any[] | null } | null;
+        auras: { data: any[] | null } | null;
+      } | null;
+    };
+  }>(`
+    query GetRotationEvents($code: String!, $fightID: Int!) {
+      reportData {
+        report(code: $code) {
+          masterData { abilities { gameID name } }
+          fights(fightIDs: [$fightID]) { startTime endTime }
+          casts: events(
+            fightIDs: [$fightID]
+            dataType: Casts
+            limit: 5000
+            filterExpression: "source.name = ${who}"
+          ) { data }
+          auras: events(
+            fightIDs: [$fightID]
+            dataType: Buffs
+            limit: 5000
+            filterExpression: "target.name = ${who} and ability.name in (${auraList})"
+          ) { data }
+        }
+      }
+    }
+  `, { code: params.code, fightID: params.fightID });
+
+  const report = data?.reportData?.report;
+  const fight = report?.fights?.[0];
+  const t0 = fight?.startTime ?? 0;
+
+  const names = new Map<number, string>(
+    (report?.masterData?.abilities ?? []).map(a => [a.gameID, a.name]),
+  );
+  const nameOf = (id: unknown) =>
+    names.get(Number(id)) ?? `#${id}`;
+
+  const map = (rows: any[] | null | undefined, fallbackType: string): RotationEvent[] =>
+    (rows ?? []).map(e => ({
+      at: Number(e.timestamp) - t0,
+      name: nameOf(e.abilityGameID),
+      type: typeof e.type === 'string' ? e.type : fallbackType,
+    }));
+
+  return {
+    fightDurationMs: fight ? fight.endTime - fight.startTime : 0,
+    casts: map(report?.casts?.data, 'cast'),
+    auras: map(report?.auras?.data, 'applybuff'),
+  };
+}
+
 // ── Stats del personaje al iniciar el combate ─────────────────────────────────
 
 /** Stats de un jugador en el pull. Todo en rating, tal como lo reporta el log. */

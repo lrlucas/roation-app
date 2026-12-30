@@ -26,6 +26,22 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Caché del análisis de personaje: un doc por clase+spec+jefe+dificultad+
+    // parche+región, escrito con setDoc igual que el del Top 20 de Argus.
+    match /character_analysis_cache/{docId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+
+    // Caché del análisis de rotación: mismo id que el de personaje más el
+    // perfil de spec. Guarda el resumen por parse, no los eventos crudos.
+    match /rotation_analysis_cache/{docId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+
     // Historial de pulls (usuario hardcodeado test_user por ahora).
     match /users/{userId}/pulls/{pullId} {
       allow read: if true;
