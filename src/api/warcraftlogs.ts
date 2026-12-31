@@ -8,6 +8,8 @@
 
 import type { Expansion, Zone, RankingEntry, RankingsData } from '../types/warcraftlogs';
 import { API_URL, getAccessToken, logout } from './wclAuth';
+import { POTIONS, countPotions, findFlask, unknownPotionIds } from '../data/consumables';
+import type { Consumable, UsedPotion } from '../data/consumables';
 import { SPELL_IDS, COMMANDER_OF_THE_DEAD_BUFF } from '../utils/unholyDkAnalyzerUtils';
 
 // ── Generic GraphQL executor ─────────────────────────────────────────────────
@@ -1501,6 +1503,12 @@ export interface PlayerStats {
   speed: number;
 }
 
+/** Stats más los consumibles usados en ese pull. */
+export interface PlayerSnapshot extends PlayerStats {
+  flask: Consumable | null;
+  potions: UsedPotion[];
+}
+
 const SHIRT_SLOT = 3;
 const MAIN_HAND_SLOT = 15;
 const OFF_HAND_SLOT = 16;
@@ -1533,18 +1541,21 @@ const normalizeRealm = (realm?: string | null) =>
  * Los parses anónimos no traen nombre real, así que se localizan por su equipo:
  * requiere que el ranking se haya pedido con `includeCombatantInfo`.
  */
-export async function fetchPlayerStats(entry: RankingEntry): Promise<PlayerStats> {
+export async function fetchPlayerStats(entry: RankingEntry): Promise<PlayerSnapshot> {
   const { code, fightID } = entry.report;
+  const potionFilter = `ability.id in (${Object.keys(POTIONS).join(',')})`;
   const data = await gql<any>(`
-    query GetPlayerStats($code: String!, $fightID: Int!) {
+    query GetPlayerStats($code: String!, $fightID: Int!, $potions: String!) {
       reportData {
         report(code: $code) {
-          masterData { actors(type: "Player") { id name server } }
+          masterData { actors(type: "Player") { id name server } abilities { gameID name } }
           combatantInfo: events(fightIDs: [$fightID], dataType: CombatantInfo, limit: 1000) { data }
+          potionCasts: events(fightIDs: [$fightID], dataType: Casts, limit: 10000, filterExpression: $potions) { data }
+          potionBuffs: events(fightIDs: [$fightID], dataType: Buffs, limit: 10000, filterExpression: $potions) { data }
         }
       }
     }
-  `, { code, fightID });
+  `, { code, fightID, potions: potionFilter });
 
   const report = data.reportData?.report;
   const combatants: any[] = report?.combatantInfo?.data ?? [];
@@ -1562,6 +1573,23 @@ export async function fetchPlayerStats(entry: RankingEntry): Promise<PlayerStats
     info = combatants.find(c => ids.has(c.sourceID));
   }
   if (!info || typeof info.mastery !== 'number') throw new Error('El log no incluye sus stats');
+
+  // Pociones sin mapear: solo cuesta otra consulta si el reporte contiene alguna.
+  const abilities = report?.masterData?.abilities ?? [];
+  const unknownIds = unknownPotionIds(abilities);
+  let potionCasts: any[] = report?.potionCasts?.data ?? [];
+  if (unknownIds.length) {
+    const extra = await gql<any>(`
+      query GetUnknownPotions($code: String!, $fightID: Int!, $sourceID: Int!, $potions: String!) {
+        reportData {
+          report(code: $code) {
+            events(fightIDs: [$fightID], dataType: Casts, sourceID: $sourceID, limit: 10000, filterExpression: $potions) { data }
+          }
+        }
+      }
+    `, { code, fightID, sourceID: info.sourceID, potions: `ability.id in (${unknownIds.join(',')})` });
+    potionCasts = potionCasts.concat(extra.reportData?.report?.events?.data ?? []);
+  }
 
   const primaries: PlayerStats['primary'][] = [
     { name: 'Strength',  value: info.strength  ?? 0 },
@@ -1581,5 +1609,7 @@ export async function fetchPlayerStats(entry: RankingEntry): Promise<PlayerStats
     leech:       info.leech ?? 0,
     avoidance:   info.avoidance ?? 0,
     speed:       info.speed ?? 0,
+    flask:       findFlask(info.auras ?? []),
+    potions:     countPotions(info.sourceID, potionCasts, report?.potionBuffs?.data ?? [], abilities),
   };
 }
