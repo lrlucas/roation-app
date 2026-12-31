@@ -21,6 +21,8 @@ import CharacterAnalysisView from './components/CharacterAnalysisView';
 import StatsAnalyzerPanel from './components/StatsAnalyzerPanel';
 import { ReportInputCard, FightsList, FightPlayersList } from './components/ReportPicker';
 import { fetchFightPlayers } from './utils/reportPlayers';
+import { getVisitorId } from './utils/visitorId';
+import { authMode, logout } from './api/wclAuth';
 import type { FightPlayer } from './utils/reportPlayers';
 import { getRankings, getReportEvents, getReportFightsWithPhases, fetchPlayerEvents } from './api/warcraftlogs';
 import type { FilterState, RankingsData, RankingEntry, ReportFight, ReportEncounterPhases } from './types/warcraftlogs';
@@ -640,7 +642,7 @@ export default function App() {
 
         // Query previous pull for the same boss and player (load historical comparison)
         const prevQuery = query(
-          collection(db, "users", "test_user", "pulls"),
+          collection(db, "users", getVisitorId(), "pulls"),
           where("boss_id", "==", response.bossId),
           where("player_name", "==", player.name)
         );
@@ -660,7 +662,7 @@ export default function App() {
         setPreviousPullData(latestPrevPull);
 
         // Save the new pull
-        const pullsCollRef = collection(db, "users", "test_user", "pulls");
+        const pullsCollRef = collection(db, "users", getVisitorId(), "pulls");
         await addDoc(pullsCollRef, sanitizeForFirestore(newPullRecord));
 
         setUserPullData(newPullRecord);
@@ -1354,6 +1356,23 @@ export default function App() {
                 >
                   Analizador
                 </div>
+                {authMode === 'user' && (
+                  <button
+                    onClick={logout}
+                    style={{
+                      padding: '10px 12px',
+                      cursor: 'pointer',
+                      border: 'none',
+                      borderTop: '1px solid #374151',
+                      background: 'transparent',
+                      color: '#94a3b8',
+                      fontSize: '14px',
+                      textAlign: 'left'
+                    }}
+                  >
+                    Salir de Warcraft Logs
+                  </button>
+                )}
               </div>
             )}
           </div>

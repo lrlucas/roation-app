@@ -1,60 +1,18 @@
 /**
  * WarcraftLogs API v2 Client (GraphQL)
  *
- * Auth: OAuth2 client_credentials
- * ⚠️  En producción mover el token fetch a un backend para no exponer el client_secret.
+ * Auth: ver wclAuth.ts (login de cada visitante; credenciales propias solo en desarrollo).
  *
  * Documentación: https://www.warcraftlogs.com/v2-api-docs/warcraft/
  */
 
 import type { Expansion, Zone, RankingEntry, RankingsData } from '../types/warcraftlogs';
+import { API_URL, getAccessToken, logout } from './wclAuth';
 import { SPELL_IDS, COMMANDER_OF_THE_DEAD_BUFF } from '../utils/unholyDkAnalyzerUtils';
-
-const TOKEN_URL = '/wcl-oauth/token';
-const API_URL   = '/wcl-api/v2/client';
-
-// ── Token cache ──────────────────────────────────────────────────────────────
-let _cachedToken: string | null = null;
-let _tokenExpiry = 0;
-
-async function getToken(): Promise<string> {
-  if (_cachedToken && Date.now() < _tokenExpiry) return _cachedToken;
-
-  const clientId     = import.meta.env.VITE_WCL_CLIENT_ID     as string | undefined;
-  const clientSecret = import.meta.env.VITE_WCL_CLIENT_SECRET as string | undefined;
-
-  if (!clientId || !clientSecret) {
-    throw new Error(
-      'Credenciales no configuradas.\n' +
-      'Copia .env.example → .env y llena VITE_WCL_CLIENT_ID / VITE_WCL_CLIENT_SECRET.\n' +
-      'Créalas en: https://www.warcraftlogs.com/api/clients/'
-    );
-  }
-
-  const resp = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: {
-      Authorization:  `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: 'grant_type=client_credentials',
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new Error(`Error obteniendo token (${resp.status}): ${text}`);
-  }
-
-  const json = await resp.json();
-  _cachedToken = json.access_token as string;
-  // Expira 1 minuto antes del tiempo real para evitar race conditions
-  _tokenExpiry = Date.now() + (json.expires_in - 60) * 1000;
-  return _cachedToken;
-}
 
 // ── Generic GraphQL executor ─────────────────────────────────────────────────
 async function gql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-  const token = await getToken();
+  const token = await getAccessToken();
 
   const resp = await fetch(API_URL, {
     method: 'POST',
@@ -65,6 +23,11 @@ async function gql<T>(query: string, variables?: Record<string, unknown>): Promi
     body: JSON.stringify({ query, variables }),
   });
 
+  // La ruta es fija: WCL responde 401 a un token sin permiso y 404 a uno inválido.
+  if (resp.status === 401 || resp.status === 404) {
+    logout();
+    throw new Error('WarcraftLogs ya no acepta la sesión. Vuelve a entrar.');
+  }
   if (!resp.ok) {
     throw new Error(`GraphQL HTTP error (${resp.status})`);
   }
