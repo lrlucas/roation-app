@@ -106,7 +106,7 @@ npm run dev
 ```
 La aplicación estará disponible para interactuar en `http://localhost:5173`.
 
-> El proxy de desarrollo definido en `vite.config.ts` reenvía el endpoint OAuth de Warcraft Logs para evitar problemas de CORS — no necesitas configurar nada extra.
+> En desarrollo, el proxy de `vite.config.ts` añade tus credenciales del `.env` en el servidor: no hace falta iniciar sesión y el secreto nunca llega al navegador.
 
 ### 5. Compilar para Producción
 Para compilar y optimizar la aplicación para su distribución:
@@ -122,6 +122,26 @@ npm run build
 | `npm run build` | Type-check (`tsc -b`) + build de producción |
 | `npm run lint` | ESLint sobre todo el proyecto |
 | `npm run preview` | Sirve localmente el build de producción |
+
+---
+
+## 🚀 Publicación (Firebase Hosting)
+
+El sitio publicado no usa tu secreto de WCL: cada visitante entra con su cuenta de Warcraft Logs (OAuth con PKCE) y gasta su propio límite de consultas.
+
+Preparación, una sola vez:
+
+1. **Cliente público de WCL.** En [warcraftlogs.com/api/clients](https://www.warcraftlogs.com/api/clients/) crea un cliente **nuevo** marcado como público (*Public Client*), con la URL de redirección `https://wow.sevastopol.dev/` (con la barra final). Para probar en local añade también `http://localhost:4173/`.
+2. **Client ID.** Ponlo en `VITE_WCL_PUBLIC_CLIENT_ID`, en `.env.production`. Es público: ese archivo sí se sube al repo.
+3. **Dominio.** En Firebase Console → Hosting → *Agregar dominio personalizado*, añade `wow.sevastopol.dev` y crea en Spaceship el registro DNS que te indique. Apuntar el DNS sin este paso da 404.
+
+Para publicar el sitio y las reglas de Firestore:
+
+```bash
+npm run deploy
+```
+
+El comando se detiene si falta el Client ID público o si alguna credencial privada acabó en `dist`. Para probar antes el login en local: `npx vite build` y `npm run preview`.
 
 ---
 
