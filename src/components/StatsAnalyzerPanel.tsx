@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import FiltersPanel from './FiltersPanel';
 import { getRankings, fetchPlayerStats } from '../api/warcraftlogs';
-import type { PlayerStats, RankingMetric } from '../api/warcraftlogs';
+import type { PlayerSnapshot, PlayerStats, RankingMetric } from '../api/warcraftlogs';
+import type { Consumable } from '../data/consumables';
+import { ItemImage } from './ItemChip';
 import { WOW_CLASSES } from '../data/wowData';
 import type { FilterState, RankingEntry } from '../types/warcraftlogs';
 
@@ -11,7 +13,7 @@ const CONCURRENCY = 4;
 
 interface PlayerRow {
   player: RankingEntry;
-  stats: PlayerStats | null;
+  stats: PlayerSnapshot | null;
   error?: string;
 }
 
@@ -122,6 +124,77 @@ function StatCells({ stats }: { stats: PlayerStats }) {
   );
 }
 
+/**
+ * Icono de un frasco o poción, con interrogante si no está mapeado. El nombre lo
+ * muestra la ventana de Wowhead al pasar por el icono; `detail`, el número.
+ */
+function ConsumableIcon({ item, count, detail }: { item: Consumable; count?: number; detail?: string }) {
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <a
+        href={`https://www.wowhead.com/${item.itemId ? `item=${item.itemId}` : `spell=${item.id}`}`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        <ItemImage icon={item.icon} size={24} alt={item.name} />
+      </a>
+      {count !== undefined && (
+        <span title={detail} style={{ color: '#cbd5e1', fontFamily: 'monospace', fontSize: 12 }}>×{count}</span>
+      )}
+    </span>
+  );
+}
+
+const ICONS: React.CSSProperties = { display: 'flex', gap: 8, justifyContent: 'flex-end' };
+
+/** Celdas de consumibles de un jugador: su frasco y cuántas pociones usó. */
+function ConsumableCells({ stats }: { stats: PlayerSnapshot }) {
+  return (
+    <>
+      <td style={NUM}>
+        <div style={ICONS}>{stats.flask ? <ConsumableIcon item={stats.flask} /> : '—'}</div>
+      </td>
+      <td style={NUM}>
+        <div style={ICONS}>
+          {stats.potions.length === 0 && '—'}
+          {stats.potions.map(p => (
+            <ConsumableIcon
+              key={p.id}
+              item={p}
+              count={p.count}
+              detail={p.prepull > 0 ? `${p.prepull} antes del pull` : undefined}
+            />
+          ))}
+        </div>
+      </td>
+    </>
+  );
+}
+
+/** Cuántos jugadores usaron cada consumible, del más usado al menos. */
+function ConsumableSummary({ perPlayer }: { perPlayer: Consumable[][] }) {
+  const totals = new Map<number, { item: Consumable; players: number }>();
+  for (const item of perPlayer.flat()) {
+    const entry = totals.get(item.id) ?? { item, players: 0 };
+    entry.players++;
+    totals.set(item.id, entry);
+  }
+  return (
+    <td style={NUM}>
+      <div style={ICONS}>
+        {[...totals.values()].sort((a, b) => b.players - a.players).map(({ item, players }) => (
+          <ConsumableIcon
+            key={item.id}
+            item={item}
+            count={players}
+            detail={`${players} de ${perPlayer.length} jugadores`}
+          />
+        ))}
+      </div>
+    </td>
+  );
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function StatsAnalyzerPanel() {
@@ -229,6 +302,8 @@ export default function StatsAnalyzerPanel() {
           <p style={{ color: '#6b7280', fontSize: 12, margin: '0 0 16px 0' }}>
             Valores en rating al empezar el combate, con los buffs activos en ese momento.
             El % es cuánto pesa cada stat dentro del total de secundarias, no el % que muestra el juego.
+            En la fila de promedio, el número junto a cada flask o poción es cuántos jugadores lo usaron;
+            en cada jugador, cuántas veces usó esa poción (incluida la de antes del pull).
           </p>
 
           {rows.length === 0 ? (
@@ -246,6 +321,8 @@ export default function StatsAnalyzerPanel() {
                     <th style={TH}>Stamina</th>
                     {SECONDARIES.map(s => <th key={s.key} style={TH}>{s.label}</th>)}
                     {TERTIARIES.map(s => <th key={s.key} style={TH}>{s.label}</th>)}
+                    <th style={TH}>Flask</th>
+                    <th style={TH}>Pociones</th>
                     <th style={TH}>Log</th>
                   </tr>
                 </thead>
@@ -265,6 +342,8 @@ export default function StatsAnalyzerPanel() {
                         {formatAmount(rows.reduce((sum, r) => sum + (r.stats ? r.player.amount : 0), 0) / loaded.length)}
                       </td>
                       <StatCells stats={average} />
+                      <ConsumableSummary perPlayer={loaded.map(s => (s.flask ? [s.flask] : []))} />
+                      <ConsumableSummary perPlayer={loaded.map(s => s.potions)} />
                       <td style={TD} />
                     </tr>
                   )}
@@ -281,9 +360,9 @@ export default function StatsAnalyzerPanel() {
                       </td>
                       <td style={NUM}>{formatAmount(p.amount)}</td>
                       {stats
-                        ? <StatCells stats={stats} />
+                        ? <><StatCells stats={stats} /><ConsumableCells stats={stats} /></>
                         : (
-                          <td colSpan={3 + SECONDARIES.length + TERTIARIES.length} style={{ ...TD, color: '#f87171' }}>
+                          <td colSpan={5 + SECONDARIES.length + TERTIARIES.length} style={{ ...TD, color: '#f87171' }}>
                             {rowError ?? 'Sin datos'}
                           </td>
                         )}
